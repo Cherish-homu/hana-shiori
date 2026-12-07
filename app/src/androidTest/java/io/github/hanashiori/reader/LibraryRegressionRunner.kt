@@ -1,0 +1,65 @@
+package io.github.hanashiori.reader
+
+import android.app.Instrumentation
+import android.app.Activity
+import android.os.Bundle
+import android.os.SystemClock
+import io.github.hanashiori.reader.data.*
+import java.io.File
+import org.json.JSONObject
+import org.jsoup.Jsoup
+
+/** Local corpus runner. No test books are packaged in either APK. */
+class LibraryRegressionRunner : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments);start() }
+    override fun onStart() {
+        val input = File(targetContext.cacheDir, "regression-input")
+        val output = File(targetContext.cacheDir, "regression-results.jsonl")
+        output.writeText("")
+        var failed = 0
+        val files = input.listFiles().orEmpty().filter { it.extension.lowercase() in setOf("epub", "pdf", "docx") }.sortedBy { it.name }
+        for (file in files) {
+            val start = SystemClock.elapsedRealtime()
+            val row = JSONObject().put("file", file.name).put("bytes", file.length())
+            val derived = File(targetContext.cacheDir, "regression-derived")
+            derived.deleteRecursively();derived.mkdirs()
+            try {
+                when (file.extension.lowercase()) {
+                    "epub" -> {
+                        val stamp = "${file.length()}:${file.lastModified()}"
+                        val source = EpubParser.openStream({ file.inputStream() }, stamp, derived)
+                        row.put("source_mode", "stream")
+                        check(source.pkg.spine.isNotEmpty())
+                        row.put("spine", source.pkg.spine.size).put("toc", source.pkg.toc.size).put("fixed", source.pkg.fixedLayout)
+                        check(source.pkg.toc.all { it.spineIndex in source.pkg.spine.indices })
+                        check(source.pkg.spine.all { File(derived, it.item.path).isFile })
+                        source.readerHtml?.let { html ->
+                            val doc = Jsoup.parse(html, "UTF-8")
+                            check(doc.select("template.hana-chapter-template").size == source.pkg.spine.size)
+                            row.put("html_bytes", html.length()).put("links", doc.select("a[data-hana-spine]").size).put("missing_links", doc.select("a[data-hana-missing]").size)
+                            val before = html.lastModified()
+                            check(EpubParser.openStream({ file.inputStream() }, stamp, derived).readerHtml?.lastModified() == before)
+                        }
+                    }
+                    "pdf" -> PdfBook(file).use { pdf ->
+                        check(pdf.pageCount > 0);row.put("pages", pdf.pageCount)
+                        val image = pdf.render(0, 480);check(image != null);image.recycle()
+                    }
+                    "docx" -> {
+                        val doc = DocxParser.open(file, derived)
+                        check(doc.htmlFile.isFile);row.put("html_bytes", doc.htmlFile.length()).put("toc", doc.toc.size)
+                    }
+                }
+                row.put("status", "pass")
+            } catch (e: Throwable) {
+                failed++;row.put("status", "fail").put("error", e.javaClass.simpleName + ": " + e.message)
+            } finally {
+                row.put("milliseconds", SystemClock.elapsedRealtime() - start)
+                output.appendText(row.toString() + "\n")
+                sendStatus(0, Bundle().apply { putString("stream", row.toString() + "\n") })
+                derived.deleteRecursively();System.gc()
+            }
+        }
+        finish(if (failed == 0) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply { putInt("files", files.size);putInt("failed", failed) })
+    }
+}
