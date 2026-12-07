@@ -247,11 +247,13 @@ object DocxParser {
         }
         if (body.isBlank()) body.append("<p>这个 DOCX 没有可显示的正文。</p>")
         val html = File(contentDir, "hana-reader.html")
-        html.writeText(docxHtml(body.toString()), Charsets.UTF_8)
+        html.writeText(readerHtml(body.toString()), Charsets.UTF_8)
         return DocxSource(html, toc, contentDir)
     }
 
-    private fun docxHtml(body: String): String = """<!doctype html>
+    internal fun readerHtml(body: String, chapterTemplates: String? = null): String {
+        val templates = chapterTemplates ?: """<template class="hana-chapter-template" data-spine="0" data-title="正文"><section class="chapter" id="ch0" data-spine="0" data-title="正文">$body</section></template>"""
+        return """<!doctype html>
 <html lang="zh-Hans"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
 <style>
@@ -277,6 +279,7 @@ section.chapter{padding:24px 22px 60px}
 body.horizontal section.chapter{break-before:column}
 h1,h2,h3{line-height:1.35;margin:.9em 0 .55em} h1{font-size:1.45em}h2{font-size:1.25em}h3{font-size:1.1em}
 p{margin:0 0 .85em} img{max-width:100% !important;height:auto !important;break-inside:avoid}
+.txt-line{white-space:pre-wrap;tab-size:4}
 .doc-list{position:relative;padding-left:1.35em;margin:.25em 0 .65em}
 .doc-bullet{color:var(--accent);font-weight:700}
 table{width:100%;border-collapse:collapse;margin:1em 0;font-size:.94em}
@@ -285,12 +288,11 @@ blockquote{margin:1em 0;padding:.4em 1em;border-left:4px solid var(--accent);bac
 #book *{font-family:var(--reader-font,'HanaReader','Noto Sans SC',sans-serif)!important;font-size:var(--font-size)!important}
 #book h1{font-size:1.55em!important}#book h2{font-size:1.35em!important}#book h3{font-size:1.2em!important}
 </style></head>
-<body class="vertical"><div id="book"><template class="hana-chapter-template" data-spine="0" data-title="正文"><section class="chapter" id="ch0" data-spine="0" data-title="正文">
-$body
-</section></template></div>
+<body class="vertical"><div id="book">$templates</div>
 <script>
 ${readerScript()}
 </script></body></html>"""
+    }
 
     private fun relationships(zip: ZipFile): Map<String, Rel> {
         val entry = zip.getEntry("word/_rels/document.xml.rels") ?: return emptyMap()

@@ -16,3 +16,5 @@
 - `HanaComplexFixed.epub`：自制 CC0 双页文字/矢量固定版式样书，测试本地资源加载与跨页正文链接；不包含用户书籍素材。
 
 - `HanaPageSpacing.epub`：自制 CC0 竖图、横图独立页及连续文字，图片包含跨章链接，用于居中、比例、16dp 留白和点击坐标回归；`tooling/make_spacing_sample.py` 可重新生成。
+
+- `TxtUtf8.txt`、`TxtUtf8Bom.txt`、`TxtUtf16Le.txt`、`TxtUtf16Be.txt`、`TxtGb18030.txt`：相同 CC0 正文的五种常见编码，覆盖章节识别、HTML 字面量和长行中的表情；由 `tooling/make_txt_samples.py` 生成。

@@ -43,6 +43,7 @@ class ImportEngine(
                 BookFormat.EPUB -> "$rawName.epub"
                 BookFormat.PDF -> "$rawName.pdf"
                 BookFormat.DOCX -> "$rawName.docx"
+                BookFormat.TXT -> "$rawName.txt"
             }
             SourceItem(uri, name)
         }
@@ -58,7 +59,7 @@ class ImportEngine(
         val sources = mutableListOf<SourceItem>()
         collectFolderSources(root, root, sources, organizeAsSeries)
         if (sources.isEmpty()) {
-            ImportReport(issues = listOf(ImportIssue(root.name ?: "文件夹", "没有找到 EPUB、PDF 或 DOCX")))
+            ImportReport(issues = listOf(ImportIssue(root.name ?: "文件夹", "没有找到 EPUB、PDF、DOCX 或 TXT")))
         } else {
             importSources(sources, allowSeries = organizeAsSeries)
         }
@@ -91,7 +92,7 @@ class ImportEngine(
         sources.forEach { source ->
             val format = formatForName(source.name)
             if (format == null) {
-                issues += ImportIssue(source.name, "只支持 EPUB、PDF、DOCX")
+                issues += ImportIssue(source.name, "只支持 EPUB、PDF、DOCX、TXT")
                 return@forEach
             }
             val temp = repo.newIncomingFile()
@@ -128,6 +129,7 @@ class ImportEngine(
                     BookFormat.EPUB -> "epub"
                     BookFormat.PDF -> "pdf"
                     BookFormat.DOCX -> "docx"
+                    BookFormat.TXT -> "txt"
                 }
             }
             val dir = repo.newBookDirectory(id)
@@ -276,6 +278,10 @@ class ImportEngine(
 
     private fun inspect(format: BookFormat, file: File, dir: File, fallbackTitle: String): Inspection {
         return when (format) {
+            BookFormat.TXT -> {
+                TxtParser.inspect(file)
+                Inspection(fallbackTitle, "", null, null, null, null, 0)
+            }
             BookFormat.EPUB -> {
                 val info = EpubParser.inspect(file, File(dir, "content"), fallbackTitle)
                 Inspection(

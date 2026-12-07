@@ -252,6 +252,7 @@ fun progressLabel(book: Book): String {
     return if (book.fraction > 0f) "已读 ${(book.fraction * 100).roundToInt()}%" else when (book.format) {
         io.github.hanashiori.reader.data.BookFormat.PDF -> "PDF · ${book.pageCount} 页"
         io.github.hanashiori.reader.data.BookFormat.DOCX -> "Word 文档"
+        io.github.hanashiori.reader.data.BookFormat.TXT -> "TXT 文本"
         else -> "EPUB"
     }
 }

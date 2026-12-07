@@ -17,7 +17,7 @@ class LibraryRegressionRunner : Instrumentation() {
         val output = File(targetContext.cacheDir, "regression-results.jsonl")
         output.writeText("")
         var failed = 0
-        val files = input.listFiles().orEmpty().filter { it.extension.lowercase() in setOf("epub", "pdf", "docx") }.sortedBy { it.name }
+        val files = input.listFiles().orEmpty().filter { it.extension.lowercase() in setOf("epub", "pdf", "docx", "txt") }.sortedBy { it.name }
         for (file in files) {
             val start = SystemClock.elapsedRealtime()
             val row = JSONObject().put("file", file.name).put("bytes", file.length())
@@ -25,6 +25,20 @@ class LibraryRegressionRunner : Instrumentation() {
             derived.deleteRecursively();derived.mkdirs()
             try {
                 when (file.extension.lowercase()) {
+                    "txt" -> {
+                        val doc = TxtParser.open(file.inputStream(), derived)
+                        val html = Jsoup.parse(doc.htmlFile, "UTF-8")
+                        check(doc.toc.isNotEmpty())
+                        check(html.select("template.hana-chapter-template").size == doc.toc.size)
+                        if (file.name.startsWith("Txt")) {
+                            check(html.text().contains("TXT-ENCODING-OK：春天，花栞与中文。"))
+                            check(html.select("script").size == 1)
+                            check(html.text().contains("<script>window.bad=1</script>"))
+                            check(html.text().contains("🌸"))
+                            check(doc.toc.none { it.label.startsWith("第五节课") })
+                        }
+                        row.put("encoding", doc.encoding).put("toc", doc.toc.size).put("characters", doc.characters).put("html_bytes", doc.htmlFile.length())
+                    }
                     "epub" -> {
                         val stamp = "${file.length()}:${file.lastModified()}"
                         val source = EpubParser.openStream({ file.inputStream() }, stamp, derived)

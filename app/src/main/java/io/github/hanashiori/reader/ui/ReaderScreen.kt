@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -241,11 +242,13 @@ fun ReaderScreen(
                 if (pageMode) it.page == position.page else abs(it.fraction - position.fraction) < 0.004f
             }
 
-            // Keep a small breathing space on every displayed page, including
-            // continuation columns and fixed-layout pages. Constrain the actual
-            // viewport so pagination, snapshots and link hit regions agree.
-            val readingViewport = Modifier.fillMaxSize().padding(vertical = 16.dp).clipToBounds()
-            Box(Modifier.fillMaxSize().background(background)) {
+            BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
+                // Match the requested reading band on every horizontal page.
+                // Constrain both the WebView and curl layer, so columns reflow
+                // inside the band and link hit regions use the same viewport.
+                val topInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.09f else 16.dp
+                val bottomInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.12f else 16.dp
+                val readingViewport = Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset).clipToBounds()
                 Box(readingViewport) {
                 if (!pageMode) {
                     val text = doc as LoadedDocument.Text
@@ -401,7 +404,7 @@ fun ReaderScreen(
                     },
                     onJumpBookmark = { bookmark ->
                         if (pageMode) jumpRequest = bookmark.page
-                        else if (book.format == BookFormat.EPUB && bookmark.spineFraction >= 0f) textHandle.goPosition(bookmark.spine, bookmark.spineFraction)
+                        else if (bookmark.spineFraction >= 0f) textHandle.goPosition(bookmark.spine, bookmark.spineFraction)
                         else textHandle.goPercent(bookmark.fraction)
                         showToc = false
                     },

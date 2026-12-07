@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import io.github.hanashiori.reader.data.BookFiles
 import io.github.hanashiori.reader.data.ReaderCache
+import io.github.hanashiori.reader.data.TxtParser
 import java.io.Closeable
 import java.io.File
 
@@ -62,6 +63,10 @@ private fun loadReadableDocument(book: Book, original: File, context: Context): 
     if (book.sourceUri == null && !original.isFile) error("原文件已不存在")
     val contentDir = ReaderCache.prepare(context, book.id)
     val result = when (book.format) {
+        BookFormat.TXT -> {
+            val doc = TxtParser.open(BookFiles.input(context, book, original), contentDir)
+            LoadedDocument.Text(contentDir, doc.toc)
+        }
         BookFormat.PDF -> {
             val pdf = if (book.sourceUri != null) PdfBook(BookFiles.descriptor(context, book)) else PdfBook(original)
             if (pdf.pageCount <= 0) {

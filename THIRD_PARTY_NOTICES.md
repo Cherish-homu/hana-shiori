@@ -69,3 +69,7 @@
 - [Readium Kotlin Toolkit](https://github.com/readium/kotlin-toolkit)：评估为后续更完整导航/定位器迁移方案。
 
 以上项目未引入 APK、未复制源码；本轮在现有 WebView/Compose 阅读器内实现修复，保留原项目结构。系统文档访问遵循 [Android SAF](https://developer.android.com/training/data-storage/shared/documents-files) 的授权接口。
+
+## 0.1.8 图标与 TXT
+
+TXT 使用 Android/Java 内置字符集和现有阅读脚本，未新增运行时依赖。新的书页与花瓣书签图标使用内置 image_gen 生成，透明原图、提示词和尺寸生成脚本见 `artwork/README.md`；未使用第三方品牌标志或用户书籍素材。

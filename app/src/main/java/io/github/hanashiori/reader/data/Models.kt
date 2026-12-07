@@ -3,7 +3,7 @@ package io.github.hanashiori.reader.data
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class BookFormat { EPUB, PDF, DOCX }
+enum class BookFormat { EPUB, PDF, DOCX, TXT }
 
 @Serializable
 data class ReadingPosition(
@@ -109,6 +109,7 @@ internal fun formatForMime(mime: String?): BookFormat? {
         value.contains("epub") -> BookFormat.EPUB
         value.contains("pdf") -> BookFormat.PDF
         value.contains("wordprocessingml") || value.contains("docx") -> BookFormat.DOCX
+        value.substringBefore(';').trim() == "text/plain" -> BookFormat.TXT
         else -> null
     }
 }
@@ -119,6 +120,7 @@ internal fun formatForName(name: String): BookFormat? {
         lower.endsWith(".epub") -> BookFormat.EPUB
         lower.endsWith(".pdf") -> BookFormat.PDF
         lower.endsWith(".docx") -> BookFormat.DOCX
+        lower.endsWith(".txt") -> BookFormat.TXT
         else -> null
     }
 }
@@ -127,4 +129,5 @@ internal fun mimeFor(format: BookFormat): String = when (format) {
     BookFormat.EPUB -> "application/epub+zip"
     BookFormat.PDF -> "application/pdf"
     BookFormat.DOCX -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    BookFormat.TXT -> "text/plain"
 }
