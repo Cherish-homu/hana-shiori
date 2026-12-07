@@ -8,7 +8,7 @@
 - AndroidX Core KTX 1.15.0、Activity Compose 1.10.1、Lifecycle 2.8.7、DocumentFile 1.0.1、WebKit 1.13.0 — Apache License 2.0
 - Jetpack Compose BOM 2025.04.01（Compose UI、Foundation、Material 3、material-icons-extended）— Apache License 2.0
 - Gradle Wrapper / Gradle — Apache License 2.0
-- `io.github.oleksandrbalan:pagecurl:1.5.1` — Apache License 2.0；Compose 纸页卷曲组件；r7 仍固定此版本，快照调度与就绪门控由本应用实现，未修改或复制组件源码。上游 <https://github.com/oleksandrbalan/pagecurl>，许可证文本见 `LICENSES/pagecurl-APACHE-2.0.txt`。
+- `io.github.oleksandrbalan:pagecurl:1.5.1` — Apache License 2.0；Compose 纸页卷曲组件；r9 仍固定此版本，快照调度与就绪门控由本应用实现，未修改或复制组件源码。上游 <https://github.com/oleksandrbalan/pagecurl>，许可证文本见 `LICENSES/pagecurl-APACHE-2.0.txt`。
 
 ## 其他库
 
