@@ -124,7 +124,7 @@ object EpubParser {
             }
             return EpubSource(pkg, contentDir, null, pages)
         }
-        val stamp = "r7-links-9:$sourceStamp"
+        val stamp = "r9-scroll-2:$sourceStamp"
         val generated = File(contentDir, ".hana-render-stamp")
         val cached = File(contentDir, "hana-reader.html")
         val html = if (cached.isFile && generated.isFile && generated.readText() == stamp) cached
@@ -754,7 +754,13 @@ ${readerScript()}
                 BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
                 if (bounds.outWidth > 0 && bounds.outHeight > 0) {
                     img.attr("data-hana-src", assetUrl(path))
-                    img.attr("src", "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=")
+                    // Preserve the real intrinsic dimensions even under an
+                    // author's width:auto CSS. A 1px GIF collapses cover pages.
+                    val placeholder = "data:image/svg+xml," + Uri.encode(
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='${bounds.outWidth}' height='${bounds.outHeight}'/>",
+                    )
+                    img.attr("data-hana-placeholder", placeholder)
+                    img.attr("src", placeholder)
                     img.attr("width", bounds.outWidth.toString())
                     img.attr("height", bounds.outHeight.toString())
                     img.attr("loading", "lazy")

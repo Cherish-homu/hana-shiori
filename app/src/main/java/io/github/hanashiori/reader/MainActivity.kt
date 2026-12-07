@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -70,6 +71,24 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val vm: ReaderViewModel by viewModels()
+    internal var readerVolumeKeyHandler: ((Int) -> Unit)? = null
+    private val consumedVolumeKeys = mutableSetOf<Int>()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event.action == KeyEvent.ACTION_UP && consumedVolumeKeys.remove(event.keyCode)) return true
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.keyCode in consumedVolumeKeys) return true
+                val handler = readerVolumeKeyHandler
+                if (handler != null && event.repeatCount == 0 && !event.isCanceled) {
+                    consumedVolumeKeys += event.keyCode
+                    handler(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

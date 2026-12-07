@@ -147,6 +147,7 @@ class LibraryRepository(private val context: Context) {
             lineHeight = prefs.getFloat("lineHeight", defaults.lineHeight).coerceIn(0.8f, 3.5f),
             fixedFit = runCatching { FixedFit.valueOf(prefs.getString("fixedFit", defaults.fixedFit.name)!!) }
                 .getOrDefault(defaults.fixedFit),
+            volumeKeyPaging = prefs.getBoolean("volumeKeyPaging", false),
         )
     }
 
@@ -159,6 +160,7 @@ class LibraryRepository(private val context: Context) {
             .putFloat("fontSize", settings.fontSize)
             .putFloat("lineHeight", settings.lineHeight)
             .putString("fixedFit", settings.fixedFit.name)
+            .putBoolean("volumeKeyPaging", settings.volumeKeyPaging)
             .apply()
     }
 

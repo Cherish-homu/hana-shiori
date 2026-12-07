@@ -76,6 +76,7 @@ data class ReaderSettings(
     val fontSize: Float = 18f,
     val lineHeight: Float = 1.85f,
     val fixedFit: FixedFit = FixedFit.PAGE,
+    val volumeKeyPaging: Boolean = false,
 )
 
 data class ImportIssue(val name: String, val reason: String)

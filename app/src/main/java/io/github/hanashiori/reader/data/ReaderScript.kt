@@ -9,9 +9,11 @@ internal fun readerScript(): String = """
   const templateBySpine=new Map(templates.map(t=>[parseInt(t.dataset.spine||'0',10),t]));
   const spineOrder=templates.map(t=>parseInt(t.dataset.spine||'0',10)).sort((a,b)=>a-b);
   const virtualized=templates.length>0;
+  if(virtualized)document.documentElement.style.overflowAnchor='none';
   let last={percent:0,chapter:0,page:0,pages:1};
   let scheduled=false;
   let imageRefreshTimer=null;
+  let imageEvictionTimer=null;
   let windowMutation=false;
   let modeChanging=false;
   let snapshotting=false;
@@ -91,6 +93,9 @@ internal fun readerScript(): String = """
     if(!virtualized)return;
     const center=spineOrder.indexOf(centerSpine);if(center<0)return;
     const saved=preserve?positionFor(chapterAt()):null;
+    const verticalAnchor=saved&&!document.body.classList.contains('horizontal')?sectionFor(saved.spine):null;
+    const anchorTop=verticalAnchor?verticalAnchor.getBoundingClientRect().top:0;
+    const anchorScroll=window.scrollY;
     const first=Math.max(0,center-1),lastIndex=Math.min(spineOrder.length-1,center+1),wanted=spineOrder.slice(first,lastIndex+1),wantedSet=new Set(wanted);
     windowMutation=true;
     activeSections().forEach(s=>{if(!wantedSet.has(parseInt(s.dataset.spine||'0',10)))s.remove();});
@@ -100,30 +105,36 @@ internal fun readerScript(): String = """
       if(!section&&template&&template.content.firstElementChild)section=template.content.firstElementChild.cloneNode(true);
       if(section){book.insertBefore(section,before);before=section;}
     }
+    // Restore a vertical pixel anchor before the browser paints. A delayed
+    // fractional restore can pull a live fling backwards two frames later.
+    if(verticalAnchor){const delta=verticalAnchor.getBoundingClientRect().top-anchorTop;if(Math.abs(delta)>.5)window.scrollTo({top:Math.max(0,anchorScroll+delta),behavior:'auto'});}
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       windowMutation=false;
-      if(saved)rawGoPosition(saved.spine,saved.fraction);
+      if(saved&&!verticalAnchor)rawGoPosition(saved.spine,saved.fraction);
       refreshImages();schedule();
     }));
   }
-  function refreshImages(){
+  function refreshImages(idle=false){
     const horizontal=document.body.classList.contains('horizontal');
-    const marginX=window.innerWidth*1.25;
-    const marginY=window.innerHeight*1.25;
+    const marginX=window.innerWidth*2;
+    const marginY=window.innerHeight*3;
+    const farX=window.innerWidth*(idle?8:16),farY=window.innerHeight*(idle?8:16);
     book.querySelectorAll('section.chapter img[data-hana-src]').forEach(img=>{
       const r=img.getBoundingClientRect();
       const near=horizontal
         ? r.right>=-marginX && r.left<=window.innerWidth+marginX && r.bottom>=-marginY && r.top<=window.innerHeight+marginY
         : r.bottom>=-marginY && r.top<=window.innerHeight+marginY;
       const source=img.dataset.hanaSrc;
+      const placeholder=img.dataset.hanaPlaceholder||imagePlaceholder;
       if(near){
         if(img.getAttribute('src')!==source){
           img.loading='eager';
           img.setAttribute('src',source);
         }
-      }else if(img.getAttribute('src')!==imagePlaceholder){
+      }else if(!snapshotting&&img.getAttribute('src')!==placeholder&&
+        (horizontal?(r.right< -farX||r.left>innerWidth+farX):(r.bottom< -farY||r.top>innerHeight+farY))){
         img.loading='lazy';
-        img.setAttribute('src',imagePlaceholder);
+        img.setAttribute('src',placeholder);
       }
     });
   }
@@ -178,8 +189,8 @@ internal fun readerScript(): String = """
   }
   function schedule(){
     if(!scheduled){scheduled=true;requestAnimationFrame(report);}
-    clearTimeout(imageRefreshTimer);
-    imageRefreshTimer=setTimeout(()=>{imageRefreshTimer=null;refreshImages();},90);
+    // Throttle rather than debounce: a continuous fling must still preload.
+    if(imageRefreshTimer===null)imageRefreshTimer=setTimeout(()=>{imageRefreshTimer=null;refreshImages();},60);
   }
   function sizeImageOnlyPages(){
     const root=document.documentElement;
@@ -430,8 +441,12 @@ internal fun readerScript(): String = """
     metrics:function(){return metrics();}
 
   };
-  document.addEventListener('scroll',schedule,{passive:true});
-  document.body.addEventListener('scroll',schedule,{passive:true});
+  function onReadingScroll(){
+    schedule();clearTimeout(imageEvictionTimer);
+    imageEvictionTimer=setTimeout(()=>{imageEvictionTimer=null;refreshImages(true);},800);
+  }
+  document.addEventListener('scroll',onReadingScroll,{passive:true});
+  document.body.addEventListener('scroll',onReadingScroll,{passive:true});
   let snapTimer=null;
   document.body.addEventListener('scroll',function(){
     if(!document.body.classList.contains('horizontal'))return;

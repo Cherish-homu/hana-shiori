@@ -66,6 +66,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -104,6 +105,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import io.github.hanashiori.reader.ReaderViewModel
+import io.github.hanashiori.reader.MainActivity
 import io.github.hanashiori.reader.data.Book
 import io.github.hanashiori.reader.data.BookFormat
 import io.github.hanashiori.reader.data.FixedFit
@@ -242,12 +244,26 @@ fun ReaderScreen(
                 if (pageMode) it.page == position.page else abs(it.fraction - position.fraction) < 0.004f
             }
 
+            val activity = context.findActivity() as? MainActivity
+            val volumeAction by rememberUpdatedState<(Int) -> Unit> { delta ->
+                toolbarVisible = false
+                if (pageMode) {
+                    if (jumpRequest == null) jumpRequest = (position.page + delta).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+                } else if (delta > 0) textHandle.nextPage() else textHandle.prevPage()
+            }
+            val volumeEnabled = settings.volumeKeyPaging && !showSettings && !showToc && !showProgress
+            DisposableEffect(activity, book.id, volumeEnabled) {
+                val handler: ((Int) -> Unit)? = if (volumeEnabled) { delta -> volumeAction(delta) } else null
+                activity?.readerVolumeKeyHandler = handler
+                onDispose { if (activity?.readerVolumeKeyHandler === handler) activity?.readerVolumeKeyHandler = null }
+            }
+
             BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
                 // Match the requested reading band on every horizontal page.
                 // Constrain both the WebView and curl layer, so columns reflow
                 // inside the band and link hit regions use the same viewport.
-                val topInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.09f else 16.dp
-                val bottomInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.12f else 16.dp
+                val topInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.08f else 16.dp
+                val bottomInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.08f else 16.dp
                 val readingViewport = Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset).clipToBounds()
                 Box(readingViewport) {
                 if (!pageMode) {
@@ -697,6 +713,7 @@ private fun ProgressSheet(
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp)) {
             Text("阅读进度", style = MaterialTheme.typography.titleLarge, color = Ink)
             Spacer(Modifier.height(10.dp))
+
             if (textMode) {
                 Text(
                     "${(value * 100).roundToInt()}%${position.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
@@ -799,6 +816,19 @@ private fun SettingsSheet(
                     onClick = { onChange(settings.copy(mode = ReadingMode.HORIZONTAL)) },
                     label = { Text("横向翻页") },
                 )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable { onChange(settings.copy(volumeKeyPaging = !settings.volumeKeyPaging)) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("音量键翻页", color = Ink)
+                    Text("下键下一页，上键上一页", color = Ink, style = MaterialTheme.typography.bodyMedium)
+                }
+                Switch(checked = settings.volumeKeyPaging, onCheckedChange = { onChange(settings.copy(volumeKeyPaging = it)) })
             }
 
             if (textMode) {
