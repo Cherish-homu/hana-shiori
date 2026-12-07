@@ -249,7 +249,7 @@ fun TextReaderView(
     val curlState = key(contentDir) { rememberPageCurlState(initialCurrent = stableInitialCurlPage) }
     val coroutineScope = rememberCoroutineScope()
     val currentOnTap by rememberUpdatedState(onTap)
-    val canTurn by rememberUpdatedState(curlReady && !snapshotBusy && !navigationPending && curlState.current == currentPosition.page)
+    val canTurn by rememberUpdatedState(curlReady && !snapshotBusy && !navigationPending && curlState.current == currentPosition.page && curlState.progress == 0f)
     val currentOnPosition by rememberUpdatedState(onPosition)
     val onMetrics by rememberUpdatedState<(ReadingPosition, Int) -> Unit> { next, pageCount ->
         curlPageCount = pageCount.coerceAtLeast(1)
@@ -446,6 +446,11 @@ fun TextReaderView(
                 userCurlOrigin = -1
                 pendingCurlPage = page
                 handle.goCurlPage(page)
+            } else if (externalCurlPage < 0 && pendingCurlPage < 0 && page != currentPosition.page) {
+                // A cancelled PageCurl 1.5.1 settle can still invoke onChange
+                // from its finally block. Unarmed changes must not leave the
+                // visible curl page different from the persisted position.
+                externalCurlPage = currentPosition.page
             }
         }
     }
@@ -515,12 +520,16 @@ fun TextReaderView(
 
     LaunchedEffect(pointerPressed, curlState.current, curlReady, externalCurlPage) {
         if (pointerPressed || !curlReady || externalCurlPage >= 0) return@LaunchedEffect
-        kotlinx.coroutines.delay(1000)
-        if (curlState.progress != 0f) {
-            // A cancelled PageCurl 1.5.1 drag can leave an edge half folded.
-            // Reset only after release; never commit a new reading position here.
-            userCurlOrigin = -1
-            curlState.snapTo(currentPosition.page.coerceIn(0, curlPageCount - 1))
+        snapshotFlow { curlState.progress }.distinctUntilChanged().collectLatest { progress ->
+            if (progress == 0f) return@collectLatest
+            // Wait for a stationary edge, rather than interrupting a legitimate
+            // spring one second after release. PageCurl may complete a turn in
+            // finally when reset, so retain the explicit user intent until the
+            // index observer accepts it or restores the semantic position.
+            kotlinx.coroutines.delay(2000)
+            if (pendingCurlPage < 0 && curlState.progress == progress) {
+                curlState.snapTo(currentPosition.page.coerceIn(0, curlPageCount - 1))
+            }
         }
     }
 
@@ -586,7 +595,8 @@ fun TextReaderView(
                             blocked = !canTurn || !snapshots.containsKey(currentPosition.page) || !snapshots.containsKey(target)
                             if (blocked && target in 0 until curlPageCount) turnHint = true
                             curlGestureActive = !blocked
-                            userCurlOrigin = if (!blocked) currentPosition.page else -1
+                            // A new blocked touch must not erase an earlier settling turn.
+                            if (!blocked) userCurlOrigin = currentPosition.page
                         }
                         if (event.changes.any { (it.position - downPoint).getDistance() > viewConfiguration.touchSlop }) moved = true
                         pointerPressed = event.changes.any { it.pressed }
