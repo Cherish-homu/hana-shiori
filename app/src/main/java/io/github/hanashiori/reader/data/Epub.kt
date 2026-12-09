@@ -124,12 +124,39 @@ object EpubParser {
             }
             return EpubSource(pkg, contentDir, null, pages)
         }
-        val stamp = "r9-scroll-2:$sourceStamp"
+        imageBookPages(pkg, contentDir)?.let { pages ->
+            return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
+        }
+        val stamp = "r10-images-1:$sourceStamp"
         val generated = File(contentDir, ".hana-render-stamp")
         val cached = File(contentDir, "hana-reader.html")
         val html = if (cached.isFile && generated.isFile && generated.readText() == stamp) cached
             else buildReflowHtml(pkg, contentDir).also { generated.writeText(stamp) }
         return EpubSource(pkg, contentDir, html, emptyList())
+    }
+
+    /** Scanned books often omit rendition:layout. Keep raster pages out of the
+     * reflow/DOM-window/screenshot pipeline, preserving short HTML colophons. */
+    private fun imageBookPages(pkg: EpubPackage, contentDir: File): List<FixedPage>? {
+        val pages = mutableListOf<FixedPage>()
+        var images = 0
+        var viewportPages = 0
+        var shortTextPages = 0
+        for ((index, spine) in pkg.spine.withIndex()) {
+            checkInterrupted()
+            val page = fixedPage(pkg, contentDir, spine, index)
+            pages += page
+            val hasViewport = page.viewportWidth > 0 && page.viewportHeight > 0
+            if (hasViewport) viewportPages++
+            if (page.simpleImage != null) images++ else if (!hasViewport) {
+                val body = Jsoup.parse(File(contentDir, spine.item.path), null, "").body()
+                if (body.select("img,svg,video,table").isNotEmpty() || body.text().length > 2000) return null
+                shortTextPages++
+            }
+            // Ordinary text books stop early rather than rescanning their spine.
+            if (shortTextPages > 3 || (index == 4 && images < 4 && viewportPages < 5)) return null
+        }
+        return pages.takeIf { (images > 0 && images * 10 >= pages.size * 9) || viewportPages == pages.size }
     }
 
     fun assetUrl(relativePath: String): String =
@@ -450,35 +477,12 @@ object EpubParser {
             val textOnly = body.clone().also { clone ->
                 clone.select("svg title, svg desc, svg metadata, title").remove()
             }.text().trim()
-            val images = body.select("img")
-            val svgs = body.select("svg")
             var imageFile: File? = null
-
-            if (textOnly.isEmpty() && images.size == 1 && svgs.isEmpty()) {
-                val src = images.firstOrNull()?.attr("src") ?: return@runCatching
-                imageFile = File(contentDir, resolvePath(spine.item.path.substringBeforeLast('/', ""), src))
-            } else if (textOnly.isEmpty() && svgs.size == 1) {
-                val svg = svgs.firstOrNull() ?: return@runCatching
-                val svgImages = svg.select("image")
-                val svgImage = svgImages.firstOrNull() ?: return@runCatching
-                val shapeTags = setOf("text", "foreignobject", "path", "rect", "circle", "ellipse", "line", "polygon", "polyline", "use")
-                val complex = svg.allElements.any {
-                    it.tagName().substringAfter(':').lowercase() in shapeTags
-                }
-                if (!complex && svgImages.size == 1) {
-                    val href = svgImage.attr("xlink:href").ifBlank {
-                        svgImage.attr("href")
-                    }
-                    if (href.isNotBlank()) {
-                        imageFile = File(contentDir, resolvePath(spine.item.path.substringBeforeLast('/', ""), href))
-                    }
-                    val viewBox = svg.attr("viewBox").trim().split(Regex("[, ]+"))
-                    val vw = viewBox.getOrNull(2)?.toFloatOrNull()
-                    val vh = viewBox.getOrNull(3)?.toFloatOrNull()
-                    val w = svg.attr("width").removeSuffix("px").toFloatOrNull() ?: vw
-                    val h = svg.attr("height").removeSuffix("px").toFloatOrNull() ?: vh
-                    if (w != null && h != null && w > 0 && h > 0) aspect = w / h
-                }
+            // Share the conservative SVG checks with reflow normalization: do
+            // not discard crops, overlays or vector content in fixed books.
+            if (textOnly.isEmpty() && body.select("a[href]").isEmpty() && normalizeSingleImagePage(body, spine.item.path.substringBeforeLast('/', ""), contentDir)) {
+                val src = body.selectFirst("img.hana-page-image")?.attr("src") ?: return@runCatching
+                imageFile = File(contentDir, resolvePath(spine.item.path.substringBeforeLast('/', ""), src.substringBefore('?').substringBefore('#')))
             }
             val image = imageFile
             if (image != null && image.isFile) {

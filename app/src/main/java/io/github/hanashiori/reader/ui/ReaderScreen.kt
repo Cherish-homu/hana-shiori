@@ -228,6 +228,7 @@ fun ReaderScreen(
             }
             val initialPage = when {
                 totalPages <= 0 -> 0
+                doc is LoadedDocument.Fixed -> position.spine.coerceIn(0, totalPages - 1)
                 position.page in 0 until totalPages -> position.page
                 else -> (position.fraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
             }
@@ -241,7 +242,7 @@ fun ReaderScreen(
                 else -> false
             }
             val isBookmarked = book.bookmarks.any {
-                if (pageMode) it.page == position.page else abs(it.fraction - position.fraction) < 0.004f
+                if (doc is LoadedDocument.Fixed) it.spine == position.spine else if (pageMode) it.page == position.page else abs(it.fraction - position.fraction) < 0.004f
             }
 
             val activity = context.findActivity() as? MainActivity
@@ -307,7 +308,7 @@ fun ReaderScreen(
                                 mode = settings.mode,
                                 fit = settings.fixedFit,
                                 rightToLeft = pageRightToLeft,
-                                initialPage = initialPage,
+                                initialPage = position.spine,
                                 jumpRequest = jumpRequest,
                                 onJumpHandled = { jumpRequest = null },
                                 onCenterTap = { toolbarVisible = !toolbarVisible },
@@ -419,7 +420,8 @@ fun ReaderScreen(
                         showToc = false
                     },
                     onJumpBookmark = { bookmark ->
-                        if (pageMode) jumpRequest = bookmark.page
+                        if (doc is LoadedDocument.Fixed) jumpRequest = bookmark.spine
+                        else if (pageMode) jumpRequest = bookmark.page
                         else if (bookmark.spineFraction >= 0f) textHandle.goPosition(bookmark.spine, bookmark.spineFraction)
                         else textHandle.goPercent(bookmark.fraction)
                         showToc = false

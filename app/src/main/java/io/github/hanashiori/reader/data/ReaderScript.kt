@@ -417,11 +417,11 @@ internal fun readerScript(): String = """
       Promise.race([Promise.all(images).then(values=>values.every(Boolean)),new Promise(resolve=>setTimeout(()=>resolve(false),1800))]).then(imagesReady=>{
         if(token!==snapshotToken)return;
         if(imagesReady)centerSnapshotImage();
-        requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(()=>{
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{
           if(token!==snapshotToken)return;
           const valid=imagesReady&&key===layoutKey()&&Math.round(body.scrollLeft/width)===page;
           try{window.HanaCapture.readyWithLinks(requestId,valid?page:-1,valid?linkRects():'[]');}catch(e){}
-        },60)));
+        }));
       });
     },
     turnPage:function(delta){

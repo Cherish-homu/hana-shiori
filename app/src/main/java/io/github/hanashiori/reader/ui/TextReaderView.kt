@@ -249,7 +249,7 @@ fun TextReaderView(
     val curlState = key(contentDir) { rememberPageCurlState(initialCurrent = stableInitialCurlPage) }
     val coroutineScope = rememberCoroutineScope()
     val currentOnTap by rememberUpdatedState(onTap)
-    val canTurn by rememberUpdatedState(curlReady && !snapshotBusy && !navigationPending && curlState.current == currentPosition.page && curlState.progress == 0f)
+    val canTurn by rememberUpdatedState(curlReady && !navigationPending && curlState.current == currentPosition.page && curlState.progress == 0f)
     val currentOnPosition by rememberUpdatedState(onPosition)
     val onMetrics by rememberUpdatedState<(ReadingPosition, Int) -> Unit> { next, pageCount ->
         curlPageCount = pageCount.coerceAtLeast(1)
@@ -411,6 +411,12 @@ fun TextReaderView(
                     val target = curlState.current + delta
                     if (canTurn &&
                         snapshots.containsKey(curlState.current) && snapshots.containsKey(target)) {
+                        // A cached turn can interrupt speculative captures. End
+                        // the snapshot batch before navigation so JS reports the
+                        // committed page instead of restoring the old position.
+                        captureJob[0]?.cancelAndJoin()
+                        if (!canTurn) return@launch
+                        turnHint = false
                         userCurlOrigin = currentPosition.page
                         if (delta > 0) curlState.next() else curlState.prev()
                     } else if (target in 0 until curlPageCount) turnHint = true
@@ -474,9 +480,9 @@ fun TextReaderView(
                 if (requestedPage < 0) return@collectLatest
                 captureJob[0] = currentCoroutineContext().job
                 val page = requestedPage.coerceIn(0, curlPageCount - 1)
-                val keep = (page - 1)..(page + 2)
+                val keep = (page - 1)..(page + 1)
                 snapshots.keys.filter { it !in keep }.forEach { snapshots.remove(it); snapshotLinks.remove(it) }
-                val wanted = listOf(page, page + 1, page - 1, page + 2)
+                val wanted = listOf(page, page + 1, page - 1)
                     .filter { it in 0 until curlPageCount }
                     .distinct()
                 try {
@@ -596,7 +602,14 @@ fun TextReaderView(
                             if (blocked && target in 0 until curlPageCount) turnHint = true
                             curlGestureActive = !blocked
                             // A new blocked touch must not erase an earlier settling turn.
-                            if (!blocked) userCurlOrigin = currentPosition.page
+                            if (!blocked) {
+                                // Cached bitmaps remain valid while the hidden
+                                // WebView is preparing another neighbour. Cancel
+                                // that work before the curl commits its new page.
+                                captureJob[0]?.cancel()
+                                turnHint = false
+                                userCurlOrigin = currentPosition.page
+                            }
                         }
                         if (event.changes.any { (it.position - downPoint).getDistance() > viewConfiguration.touchSlop }) moved = true
                         pointerPressed = event.changes.any { it.pressed }
@@ -625,8 +638,8 @@ fun TextReaderView(
         }
         }
     }
-    LaunchedEffect(canTurn) { if (canTurn) turnHint = false }
-    if (turnHint && !canTurn) {
+    LaunchedEffect(canTurn, snapshotBusy) { if (canTurn && !snapshotBusy) turnHint = false }
+    if (turnHint && (!canTurn || snapshotBusy)) {
         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
             androidx.compose.material3.Surface(color = ComposeColor(bg), modifier = Modifier.padding(12.dp)) {
                 androidx.compose.material3.Text("页面准备中…", color = ComposeColor(readerColors(settings.theme).second), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))

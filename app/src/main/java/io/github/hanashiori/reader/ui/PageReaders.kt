@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import coil.compose.AsyncImage
+import coil.imageLoader
 import eu.wewox.pagecurl.ExperimentalPageCurlApi
 import eu.wewox.pagecurl.config.PageCurlConfig
 import eu.wewox.pagecurl.config.rememberPageCurlConfig
@@ -98,12 +99,28 @@ fun FixedReaderContent(
         if (it < 0) android.widget.Toast.makeText(context, "链接目标不在本书的阅读页序中", android.widget.Toast.LENGTH_SHORT).show()
     }
     val start = initialPage.coerceIn(0, pages.lastIndex)
+    var visiblePage by remember(contentDir) { mutableStateOf(start) }
+    val imageLoader = context.imageLoader
+    val display = context.resources.displayMetrics
+    // Decode neighbours at the same bounded size used by AsyncImage. Retain
+    // only a small window, and cancel abandoned requests on jumps/book changes.
+    DisposableEffect(contentDir, visiblePage, display.widthPixels, display.heightPixels) {
+        val requests = ((visiblePage - 1)..(visiblePage + 2)).mapNotNull { index ->
+            pages.getOrNull(index)?.simpleImage?.let { file ->
+                imageLoader.enqueue(coil.request.ImageRequest.Builder(context).data(file)
+                    .size(display.widthPixels, display.heightPixels)
+                    .scale(coil.size.Scale.FIT).crossfade(false).build())
+            }
+        }
+        onDispose { requests.forEach { it.dispose() } }
+    }
     // A native WebView cannot share PageCurl's overlapping canvas pages: the
     // visible clipped page and Android's touch target can be different views.
     if (mode == ReadingMode.HORIZONTAL && pages.any { it.simpleImage == null }) {
         val pager = rememberPagerState(initialPage = start, pageCount = { pages.size })
         LaunchedEffect(pager) {
             snapshotFlow { pager.currentPage }.collect { index ->
+                visiblePage = index
                 onPosition(ReadingPosition(
                     fraction = if (pages.size <= 1) 0f else index.toFloat() / (pages.size - 1),
                     page = index, spine = pages[index].spineIndex, label = pages[index].label,
@@ -116,7 +133,7 @@ fun FixedReaderContent(
             onJumpHandled()
         }
         HorizontalPager(
-            state = pager, reverseLayout = rightToLeft, beyondViewportPageCount = 0,
+            state = pager, reverseLayout = rightToLeft, beyondViewportPageCount = 1,
             modifier = modifier.fillMaxSize(),
         ) { index ->
             FixedPageView(
@@ -164,6 +181,7 @@ fun FixedReaderContent(
             )
             LaunchedEffect(curl) {
                 snapshotFlow { curl.current }.collect { index ->
+                    visiblePage = index
                     onPosition(
                         ReadingPosition(
                             fraction = if (pages.size <= 1) 0f else index.toFloat() / (pages.size - 1),
@@ -200,6 +218,7 @@ fun FixedReaderContent(
         LaunchedEffect(listState) {
             snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
                 val ix = index.coerceIn(0, pages.lastIndex)
+                visiblePage = ix
                 onPosition(
                     ReadingPosition(
                         fraction = if (pages.size <= 1) 0f else ix.toFloat() / (pages.size - 1),

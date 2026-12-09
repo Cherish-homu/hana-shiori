@@ -44,6 +44,12 @@ class LibraryRegressionRunner : Instrumentation() {
                         val source = EpubParser.openStream({ file.inputStream() }, stamp, derived)
                         row.put("source_mode", "stream")
                         check(source.pkg.spine.isNotEmpty())
+                        if (source.pkg.fixedLayout) {
+                            check(source.pages.size == source.pkg.spine.size)
+                            check(source.pages.map { it.spineIndex } == source.pkg.spine.indices.toList())
+                            check(source.pages.all { it.simpleImage == null || it.simpleImage.isFile })
+                            row.put("pages", source.pages.size).put("native_images", source.pages.count { it.simpleImage != null })
+                        }
                         row.put("spine", source.pkg.spine.size).put("toc", source.pkg.toc.size).put("fixed", source.pkg.fixedLayout)
                         check(source.pkg.toc.all { it.spineIndex in source.pkg.spine.indices })
                         check(source.pkg.spine.all { File(derived, it.item.path).isFile })
