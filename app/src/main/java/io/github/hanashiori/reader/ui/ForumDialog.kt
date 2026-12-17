@@ -24,6 +24,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
     val scope = rememberCoroutineScope()
     var link by remember { mutableStateOf("") }
     var browser by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf<WebView?>(null) }
     var onlyAuthor by remember { mutableStateOf(true) }
     var mode by remember { mutableStateOf(ForumMode.MIXED) }
     var message by remember { mutableStateOf("") }
@@ -31,12 +32,15 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
     var committing by remember { mutableStateOf(false) }
     val tid = threadId(link.trim())
     if (browser != null) {
-        ForumBrowser(browser!!, { browser = null }) {
-            link = it
+        ForumBrowser(browser!!, {
+            selected = null
             browser = null
+        }) { web, url ->
+            link = url
+            selected = web
             message = ""
         }
-        return
+        if (selected == null) return
     }
     AlertDialog(
         onDismissRequest = { if (job == null) close() },
@@ -44,11 +48,16 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (job == null) {
-                    OutlinedTextField(link, { link = it; message = "" }, label = { Text("粘贴帖子链接") },
-                        modifier = Modifier.fillMaxWidth(), maxLines = 3)
-                    TextButton(onClick = {
-                        browser = tid?.let { "${FORUM}thread-$it-1-1.html" } ?: "${FORUM}forum.php"
-                    }) { Text("登录百合会 / 浏览选帖") }
+                    if (selected != null) {
+                        Text("从站内网页导入 · 主题 $tid")
+                        TextButton(onClick = { selected = null; message = "" }) { Text("返回论坛 / 重新选帖") }
+                    } else {
+                        OutlinedTextField(link, { link = it; message = "" }, label = { Text("粘贴帖子链接") },
+                            modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                        TextButton(onClick = {
+                            browser = tid?.let { "${FORUM}thread-$it-1-1.html" } ?: "${FORUM}forum.php"
+                        }) { Text("登录百合会 / 浏览选帖") }
+                    }
                     if (link.isNotBlank() && tid == null) Text("请粘贴 bbs.yamibo.com 的 HTTPS 主题帖，或通过浏览选帖。")
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ForumMode.entries.forEach { item ->
@@ -78,13 +87,15 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                     var temp: File? = null
                     try {
                         val cookies = CookieManager.getInstance()
+                        val browserView = selected
                         val title = withContext(Dispatchers.IO) {
                             val file = File.createTempFile("thread-", ".epub", context.cacheDir)
                             temp = file
                             val client = ForumClient(cookies::getCookie) { ensureActive() }
+                            val pageReader = browserView?.let { BrowserPages(it, client) }
                             buildForumBook(file, id, mode, onlyAuthor, { status ->
                                 launch(Dispatchers.Main) { message = status }
-                            }, client::fetch)
+                            }, pageReader?.let { it::read }, client::fetch)
                         }
                         committing = true
                         message = "正在加入书架"
@@ -118,7 +129,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun ForumBrowser(start: String, close: () -> Unit, select: (String) -> Unit) {
+private fun ForumBrowser(start: String, close: () -> Unit, select: (WebView, String) -> Unit) {
     var view by remember { mutableStateOf<WebView?>(null) }
     var current by remember { mutableStateOf("") }
     fun back() {
@@ -131,7 +142,7 @@ private fun ForumBrowser(start: String, close: () -> Unit, select: (String) -> U
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { back() }) { Text("返回") }
                     TextButton(onClick = close) { Text("关闭") }
-                    Button(onClick = { select(current) }, enabled = threadId(current) != null) { Text("选此帖") }
+                    Button(onClick = { view?.let { select(it, current) } }, enabled = threadId(current) != null) { Text("选此帖") }
                 }
                 Text("bbs.yamibo.com · 登录状态保存在本机，可在论坛退出", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
                 AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { context ->

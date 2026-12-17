@@ -33,7 +33,11 @@ internal data class ThreadPage(val title: String, val posts: List<Post>, val nex
 internal fun parseThread(html: String, url: String): ThreadPage {
     val doc = Jsoup.parse(html, url)
     val title = doc.getElementById("thread_subject")?.text().orEmpty()
-    require(title.isNotBlank()) { "未读到帖子。请在论坛登录，确认有阅读权限并完成验证后再试。" }
+    require(title.isNotBlank()) {
+        val reason = doc.selectFirst("#messagetext p")?.text()?.take(100).orEmpty()
+        if (reason.isBlank()) "未读到帖子。请在站内浏览器确认能看到正文后再选帖。"
+        else "论坛提示「$reason」。请在站内浏览器确认登录状态和阅读权限。"
+    }
     val posts = doc.select("[id^=postmessage_]").map { body ->
         val root = body.parents().firstOrNull { it.id().matches(Regex("post_[0-9]+")) }
             ?: error("无法识别楼层，请切到电脑版帖子")
@@ -82,6 +86,11 @@ internal fun parseThread(html: String, url: String): ThreadPage {
 }
 
 internal class ForumClient(private val cookie: (String) -> String?, private val checkActive: () -> Unit) {
+    fun countPage(bytes: Int) {
+        require(bytes <= 5 * 1024 * 1024) { "单页内容超过 5 MB" }
+        total += bytes
+        require(total <= 400L * 1024 * 1024) { "超过单次 400 MB 上限" }
+    }
     private var total = 0L
     private var previous = 0L
 
@@ -107,7 +116,16 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
             conn.setRequestProperty("User-Agent", FORUM_AGENT)
             conn.setRequestProperty("Referer", referer)
             cookie(url)?.let { conn.setRequestProperty("Cookie", it) }
-            require(conn.responseCode == 200) { "论坛返回 HTTP ${conn.responseCode}，请登录或稍后重试" }
+            val status = conn.responseCode
+            if (status != 200) {
+                val resource = if (image) "图片" else "帖子"
+                val help = when {
+                    image -> "请在论坛确认可查看图片，小说可选纯文字。"
+                    status == 405 -> "请点「登录百合会 / 浏览选帖」，看到正文后点「选此帖」，直接从网页导入。"
+                    else -> "请在站内浏览器确认登录状态和阅读权限。"
+                }
+                error("论坛拒绝读取$resource（HTTP $status）。$help")
+            }
             val out = ByteArrayOutputStream()
             val limit = if (image) 16 else 5
             conn.inputStream.use { input ->

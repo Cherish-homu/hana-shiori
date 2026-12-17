@@ -8,11 +8,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipFile
 
-internal fun forumRegression(context: Context) {
+internal fun forumRegression(context: Context) = runBlocking {
     check(threadId("${FORUM}forum.php?mod=viewthread&tid=42&page=3") == "42")
     check(threadId("${FORUM}thread-42-3-1.html") == "42")
     check(!forumUrl("https://bbs.yamibo.com@evil.invalid/thread-42-1-1.html"))
     check(runCatching { parseThread("<p>请登录</p>", FORUM) }.isFailure)
+    val denied = runCatching { parseThread("""<div id="messagetext"><p>查无此区</p></div>""", FORUM) }
+    check(denied.exceptionOrNull()?.message?.contains("查无此区") == true)
     val png = ByteArrayOutputStream().apply {
         Bitmap.createBitmap(100, 160, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, this)
     }.toByteArray()
@@ -20,6 +22,14 @@ internal fun forumRegression(context: Context) {
         <table><tr><td id="postmessage_$id">正文$id<br/>下一行 &amp; 内容<div class="quote">引用</div>
         <img file="data/attachment/$id.png" src="static/image/blank.gif"/></td></tr></table></div>"""
     val dir = File(context.cacheDir, "forum-regression").apply { mkdirs() }
+    var pages = 0
+    buildForumBook(File(dir, "browser.epub"), "561217", ForumMode.TEXT, true, {}, { url ->
+        pages++
+        check(url.endsWith("thread-561217-$pages-1.html"))
+        val next = if (pages == 1) """<div class="pg"><a class="nxt"></a></div>""" else ""
+        ("<span id=thread_subject>网页文字</span>" + post(pages, 9) + next).toByteArray()
+    }) { _, _, _ -> error("网页纯文字模式不应重复发起 HTTP 请求") }
+    check(pages == 2)
     ForumMode.entries.forEach { mode ->
         val book = File(dir, "$mode.epub")
         val title = buildForumBook(book, "42", mode, true, {}) { url, _, image ->

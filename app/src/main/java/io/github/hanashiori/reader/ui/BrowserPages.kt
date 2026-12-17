@@ -1,0 +1,61 @@
+package io.github.hanashiori.reader.ui
+
+import android.webkit.WebView
+import io.github.hanashiori.reader.data.ForumClient
+import io.github.hanashiori.reader.data.threadId
+import kotlinx.coroutines.*
+import org.json.JSONObject
+import org.json.JSONTokener
+import kotlin.coroutines.resume
+
+// Use the selected tab only. Never pass login forms or cookies into the book builder.
+internal class BrowserPages(private val view: WebView, private val client: ForumClient) {
+    private var first = true
+
+    suspend fun read(url: String): ByteArray {
+        if (!first) delay(900)
+        first = false
+        val result = withTimeoutOrNull(30000L) {
+            withContext(Dispatchers.Main) {
+                if (!samePage(view.url.orEmpty(), url)) view.loadUrl(url)
+                var payload: String? = null
+                while (payload == null) {
+                    ensureActive()
+                    val current = view.url.orEmpty()
+                    if (samePage(current, url)) {
+                        val value = suspendCancellableCoroutine<String?> { cont ->
+                            // Check the document URL too. WebView.url may already point to
+                            // the next page while JavaScript still runs in the previous one.
+                            val expected = JSONObject.quote(current.substringBefore('#'))
+                            view.evaluateJavascript("""(function(){
+                                if(location.href.split('#')[0]!==$expected || document.readyState==='loading')return null;
+                                const msg=document.querySelector('#messagetext p');
+                                const list=document.getElementById('postlist');
+                                if(!list)return msg?msg.parentNode.outerHTML:'';
+                                const body=list.cloneNode(true);
+                                body.querySelectorAll('script,style,form input,textarea,button,.pob,.po,.sign,.avatar').forEach(n=>n.remove());
+                                const next=document.querySelector('.pg a.nxt')?'<div class="pg"><a class="nxt"></a></div>':'';
+                                const html=body.outerHTML+next;
+                                return html.length>5242880?'TOO_LARGE':html;
+                            })()""") { cont.resume(it) }
+                        }
+                        if (value != null && value != "null") payload = value
+                    }
+                    if (payload == null) delay(250)
+                }
+                payload
+            }
+        } ?: error("网页加载超时，请返回论坛确认可以阅读，再重新选帖。")
+        val html = JSONTokener(result).nextValue() as? String ?: error("无法读取网页")
+        require(html != "TOO_LARGE") { "单页内容超过 5 MB" }
+        require(html.isNotEmpty()) { "未读到帖子，请返回论坛完成登录或验证，看到正文后再选帖。" }
+        return html.toByteArray().also { client.countPage(it.size) }
+    }
+
+    private fun samePage(current: String, target: String): Boolean {
+        if (threadId(current) != threadId(target)) return false
+        fun number(url: String) = Regex("""/thread-\d+-(\d+)-|[?&]page=(\d+)""").find(url)
+            ?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() } ?: "1"
+        return number(current) == number(target) && !current.contains("authorid=") && !current.contains("ordertype=")
+    }
+}

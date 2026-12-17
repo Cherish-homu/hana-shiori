@@ -27,9 +27,11 @@ private fun ZipOutputStream.entry(path: String, bytes: ByteArray) {
     closeEntry()
 }
 
-internal fun buildForumBook(
+internal suspend fun buildForumBook(
     target: File, tid: String, mode: ForumMode, onlyAuthor: Boolean,
-    progress: (String) -> Unit, fetch: (String, String, Boolean) -> ByteArray,
+    progress: (String) -> Unit,
+    browserPage: (suspend (String) -> ByteArray)? = null,
+    fetch: (String, String, Boolean) -> ByteArray,
 ): String {
     require(tid.matches(Regex("[0-9]+")))
     val source = "${FORUM}thread-$tid-1-1.html"
@@ -61,7 +63,12 @@ internal fun buildForumBook(
         for (page in 1..50) {
             progress("正在读取第 $page 页")
             val url = "${FORUM}thread-$tid-$page-1.html"
-            val parsed = parseThread(fetch(url, source, false).toString(Charsets.UTF_8), url)
+            val html = browserPage?.invoke(url) ?: fetch(url, source, false)
+            val parsed = try {
+                parseThread(html.toString(Charsets.UTF_8), url)
+            } catch (e: IllegalArgumentException) {
+                error("第 $page 页：${e.message}")
+            }
             if (page == 1) {
                 title = parsed.title
                 uid = parsed.posts.first().uid
