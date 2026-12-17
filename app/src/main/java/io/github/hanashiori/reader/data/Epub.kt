@@ -127,7 +127,7 @@ object EpubParser {
         imageBookPages(pkg, contentDir)?.let { pages ->
             return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
         }
-        val stamp = "r10-images-1:$sourceStamp"
+        val stamp = "r13-direct-1:$sourceStamp"
         val generated = File(contentDir, ".hana-render-stamp")
         val cached = File(contentDir, "hana-reader.html")
         val html = if (cached.isFile && generated.isFile && generated.readText() == stamp) cached

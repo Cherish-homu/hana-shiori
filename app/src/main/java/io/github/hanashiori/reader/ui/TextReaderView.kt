@@ -224,6 +224,7 @@ fun TextReaderView(
         )
     }
     var initialRestorePending by remember(contentDir) { mutableStateOf(true) }
+    val useCurl = settings.mode == ReadingMode.HORIZONTAL && settings.pageCurl
     var currentPosition by remember(contentDir) { mutableStateOf(requestedInitialPosition) }
     var layoutKey by remember(contentDir) { mutableStateOf("") }
     var curlPageCount by remember(contentDir) { mutableIntStateOf(1) }
@@ -255,7 +256,7 @@ fun TextReaderView(
         curlPageCount = pageCount.coerceAtLeast(1)
         if (next.page != currentPosition.page) userCurlOrigin = -1
         currentPosition = next
-        if (settings.mode == ReadingMode.HORIZONTAL) {
+        if (useCurl) {
             if (pendingCurlPage == next.page) pendingCurlPage = -1
             else externalCurlPage = next.page
         }
@@ -351,9 +352,13 @@ fun TextReaderView(
     )
     }
 
-    LaunchedEffect(ready, settings.mode, settings.theme, settings.font, settings.customFontFile, settings.fontSize, settings.lineHeight) {
+    LaunchedEffect(ready, settings.mode, useCurl, rightToLeft, settings.theme, settings.font, settings.customFontFile, settings.fontSize, settings.lineHeight) {
         if (!ready) return@LaunchedEffect
         curlReady = false
+        externalCurlPage = -1
+        pendingCurlPage = -1
+        snapshotFailures = 0
+        turnHint = false
         loadFailed = false
         snapshots.clear(); snapshotLinks.clear()
         val webView = handle.webView ?: return@LaunchedEffect
@@ -374,6 +379,8 @@ fun TextReaderView(
                 .append(',')
                 .append(JSONObject.quote(settings.customFontFile?.let { "custom:$it" } ?: settings.font.cssFamily()))
                 .append(");")
+            append("Hana.direct=").append(settings.mode == ReadingMode.HORIZONTAL && !useCurl)
+                .append(";Hana.rtl=").append(rightToLeft).append(";")
             append("Hana.setMode('")
                 .append(if (settings.mode == ReadingMode.HORIZONTAL) "horizontal" else "vertical")
                 .append("');")
@@ -405,8 +412,8 @@ fun TextReaderView(
         onDispose { handle.setNavigator(null) }
     }
 
-    DisposableEffect(settings.mode, rightToLeft, curlState) {
-        if (settings.mode == ReadingMode.HORIZONTAL) {
+    DisposableEffect(useCurl, rightToLeft, curlState) {
+        if (useCurl) {
             handle.setPageTurner { delta ->
                 coroutineScope.launch {
                     val target = curlState.current + delta
@@ -429,8 +436,8 @@ fun TextReaderView(
         onDispose { handle.setPageTurner(null) }
     }
 
-    LaunchedEffect(settings.mode, curlReady, externalCurlPage, curlPageCount) {
-        if (settings.mode != ReadingMode.HORIZONTAL || !curlReady || externalCurlPage < 0) return@LaunchedEffect
+    LaunchedEffect(useCurl, curlReady, externalCurlPage, curlPageCount) {
+        if (!useCurl || !curlReady || externalCurlPage < 0) return@LaunchedEffect
         val page = externalCurlPage.coerceIn(0, curlPageCount - 1)
         // PageCurl 1.5.1 updates its max in layout, after composition. Let that
         // finish before snapTo, and suppress index feedback until it completes.
@@ -440,8 +447,8 @@ fun TextReaderView(
         externalCurlPage = -1
     }
 
-    LaunchedEffect(settings.mode, curlReady) {
-        if (settings.mode != ReadingMode.HORIZONTAL || !curlReady) return@LaunchedEffect
+    LaunchedEffect(useCurl, curlReady) {
+        if (!useCurl || !curlReady) return@LaunchedEffect
         // The initial curl index may have been clamped while count was still 1.
         // Only subsequent index changes represent a turn; restoration owns startup.
         var first = true
@@ -465,7 +472,7 @@ fun TextReaderView(
     LaunchedEffect(
         ready,
         curlReady,
-        settings.mode,
+        useCurl,
         settings.theme,
         settings.font,
         settings.customFontFile,
@@ -473,7 +480,7 @@ fun TextReaderView(
         settings.lineHeight,
         rightToLeft,
     ) {
-        if (!ready || settings.mode != ReadingMode.HORIZONTAL) return@LaunchedEffect
+        if (!ready || !useCurl) return@LaunchedEffect
         snapshotFlow { Triple(if (curlReady && !navigationPending) currentPosition.page else -1, curlPageCount, layoutKey) to snapshotAttempt }
             .distinctUntilChanged()
             .collectLatest { (request, _) ->
@@ -525,8 +532,8 @@ fun TextReaderView(
             }
     }
 
-    LaunchedEffect(pointerPressed, curlState.current, curlReady, externalCurlPage) {
-        if (pointerPressed || !curlReady || externalCurlPage >= 0) return@LaunchedEffect
+    LaunchedEffect(useCurl, pointerPressed, curlState.current, curlReady, externalCurlPage) {
+        if (!useCurl || pointerPressed || !curlReady || externalCurlPage >= 0) return@LaunchedEffect
         snapshotFlow { curlState.progress }.distinctUntilChanged().collectLatest { progress ->
             if (progress == 0f) return@collectLatest
             // Wait for a stationary edge, rather than interrupting a legitimate
@@ -540,7 +547,7 @@ fun TextReaderView(
         }
     }
 
-    if (settings.mode == ReadingMode.HORIZONTAL) {
+    if (useCurl) {
         key(rightToLeft) {
         val leftTap = PageCurlConfig.TargetTapInteraction.Config(
             androidx.compose.ui.geometry.Rect(0f, 0f, 0.28f, 1f),
@@ -658,7 +665,7 @@ fun TextReaderView(
             }
         }
     }
-    if (loadFailed || snapshotFailures > 3) {
+    if (loadFailed || (useCurl && snapshotFailures > 3)) {
         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
             androidx.compose.material3.TextButton(onClick = {
                 if (loadFailed) { ready = false;handle.webView?.reload() }
@@ -736,7 +743,6 @@ internal class ReaderBridge(
 
     @JavascriptInterface
     fun tap(x: Float, y: Float) {
-        val width = webView.width.coerceAtLeast(1)
-        webView.post { onTap((x / width).coerceIn(0f, 1f)) }
+        webView.post { onTap(x.coerceIn(0f, 1f)) }
     }
 }

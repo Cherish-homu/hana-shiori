@@ -19,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,7 +47,7 @@ fun CoverImage(
     file: File?,
     title: String,
     modifier: Modifier = Modifier,
-    radius: Int = 14,
+    radius: Int = 9,
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val shape = RoundedCornerShape(radius.dp)
@@ -105,6 +107,7 @@ fun BookCard(
         Text(
             text = book.title,
             style = MaterialTheme.typography.titleMedium,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             color = Ink,
@@ -118,15 +121,7 @@ fun BookCard(
         )
         if (book.progress.fraction > 0f) {
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { book.progress.fraction.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = LavenderDeep,
-                trackColor = Lavender,
-            )
+            ShelfProgress(book.progress.fraction.coerceIn(0f, 1f))
         }
     }
 }
@@ -156,14 +151,14 @@ fun SeriesCard(
                 Modifier
                     .fillMaxSize()
                     .padding(start = 10.dp, top = 8.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(9.dp))
                     .background(Mint),
             )
             Box(
                 Modifier
                     .fillMaxSize()
                     .padding(start = 5.dp, top = 4.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(9.dp))
                     .background(Peach),
             )
             CoverImage(
@@ -188,6 +183,7 @@ fun SeriesCard(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             color = Ink,
@@ -200,12 +196,7 @@ fun SeriesCard(
         )
         if (progress > 0f) {
             Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = LavenderDeep,
-                trackColor = Lavender,
-            )
+            ShelfProgress(progress)
         }
     }
 }
@@ -245,11 +236,21 @@ fun ConfirmDialog(
     )
 }
 
+@Composable
+internal fun ShelfProgress(fraction: Float, track: Color = Lavender) {
+    val value = fraction.coerceIn(0f, 1f)
+    val shape = RoundedCornerShape(3.dp)
+    Box(Modifier.fillMaxWidth().height(4.dp).background(track, shape)
+        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f) }) {
+        Spacer(Modifier.fillMaxWidth(value).height(4.dp).background(LavenderDeep, shape))
+    }
+}
+
 fun progressLabel(book: Book): String {
     if (book.bookmarks.isNotEmpty()) {
-        return "已读 ${(book.fraction * 100).roundToInt()}%"
+        return "已读 ${(book.fraction * 100).roundToInt().coerceAtLeast(if (book.fraction > 0f) 1 else 0)}%"
     }
-    return if (book.fraction > 0f) "已读 ${(book.fraction * 100).roundToInt()}%" else when (book.format) {
+    return if (book.fraction > 0f) "已读 ${(book.fraction * 100).roundToInt().coerceAtLeast(if (book.fraction > 0f) 1 else 0)}%" else when (book.format) {
         io.github.hanashiori.reader.data.BookFormat.PDF -> "PDF · ${book.pageCount} 页"
         io.github.hanashiori.reader.data.BookFormat.DOCX -> "Word 文档"
         io.github.hanashiori.reader.data.BookFormat.TXT -> "TXT 文本"

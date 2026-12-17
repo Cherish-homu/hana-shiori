@@ -48,6 +48,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +82,7 @@ fun FixedReaderContent(
     pages: List<FixedPage>,
     contentDir: File,
     mode: ReadingMode,
+    pageCurl: Boolean,
     fit: FixedFit,
     rightToLeft: Boolean,
     initialPage: Int,
@@ -102,24 +107,28 @@ fun FixedReaderContent(
     var visiblePage by remember(contentDir) { mutableStateOf(start) }
     val imageLoader = context.imageLoader
     val display = context.resources.displayMetrics
-    // Decode neighbours at the same bounded size used by AsyncImage. Retain
-    // only a small window, and cancel abandoned requests on jumps/book changes.
-    DisposableEffect(contentDir, visiblePage, display.widthPixels, display.heightPixels) {
-        val requests = ((visiblePage - 1)..(visiblePage + 2)).mapNotNull { index ->
-            pages.getOrNull(index)?.simpleImage?.let { file ->
-                imageLoader.enqueue(coil.request.ImageRequest.Builder(context).data(file)
+    // Keep overlapping requests alive when the window advances. The pager
+    // already composes the adjacent pages, so warm only the next outer pair.
+    val pagerMode = mode == ReadingMode.HORIZONTAL && (!pageCurl || remember(pages) { pages.any { it.simpleImage == null } })
+    val offsets = if (pagerMode) listOf(-2, 2, 3) else listOf(-1, 1, 2)
+    for (offset in offsets) {
+        val file = pages.getOrNull(visiblePage + offset)?.simpleImage ?: continue
+        key(visiblePage + offset) {
+            DisposableEffect(file, display.widthPixels, display.heightPixels) {
+                val request = imageLoader.enqueue(coil.request.ImageRequest.Builder(context).data(file)
                     .size(display.widthPixels, display.heightPixels)
                     .scale(coil.size.Scale.FIT).crossfade(false).build())
+                onDispose { request.dispose() }
             }
         }
-        onDispose { requests.forEach { it.dispose() } }
     }
     // A native WebView cannot share PageCurl's overlapping canvas pages: the
     // visible clipped page and Android's touch target can be different views.
-    if (mode == ReadingMode.HORIZONTAL && pages.any { it.simpleImage == null }) {
+    val centerTap by rememberUpdatedState(onCenterTap)
+    if (pagerMode) {
         val pager = rememberPagerState(initialPage = start, pageCount = { pages.size })
         LaunchedEffect(pager) {
-            snapshotFlow { pager.currentPage }.collect { index ->
+            snapshotFlow { pager.settledPage }.collect { index ->
                 visiblePage = index
                 onPosition(ReadingPosition(
                     fraction = if (pages.size <= 1) 0f else index.toFloat() / (pages.size - 1),
@@ -134,13 +143,28 @@ fun FixedReaderContent(
         }
         HorizontalPager(
             state = pager, reverseLayout = rightToLeft, beyondViewportPageCount = 1,
-            modifier = modifier.fillMaxSize(),
+            userScrollEnabled = pageCurl || pages[pager.settledPage].simpleImage == null,
+            modifier = modifier.fillMaxSize().quickSwipe(pager, rightToLeft,
+                !pageCurl && pages[pager.settledPage].simpleImage != null) { centerTap() },
         ) { index ->
-            FixedPageView(
-                page = pages[index], contentDir = contentDir, fit = fit, fillPage = true,
-                onTap = onCenterTap,
-                onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { pager.scrollToPage(target) } },
-            )
+            val taps = if (!pageCurl || pages[index].simpleImage == null) Modifier else Modifier.pointerInput(pager, rightToLeft) {
+                detectTapGestures { point ->
+                    val x = point.x / size.width.coerceAtLeast(1)
+                    if (x in 0.28f..0.72f) centerTap()
+                    else scope.launch {
+                        val delta = if ((x > .72f) != rightToLeft) 1 else -1
+                        val target = pager.currentPage + delta
+                        if (target in pages.indices) pager.scrollToPage(target)
+                    }
+                }
+            }
+            Box(Modifier.fillMaxSize().then(taps)) {
+                FixedPageView(
+                    page = pages[index], contentDir = contentDir, fit = fit, fillPage = true,
+                    onTap = { centerTap() },
+                    onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { pager.scrollToPage(target) } },
+                )
+            }
         }
     } else if (mode == ReadingMode.HORIZONTAL) {
         key(rightToLeft) {
@@ -308,6 +332,46 @@ private fun FixedPageView(
     }
 }
 
+// Wait for the zoom handler to consume multi-touch and pan gestures.
+// Commit once on release so a flick never redraws two full-size pages per frame.
+private fun Modifier.quickSwipe(pager: PagerState, rtl: Boolean, enabled: Boolean, center: (() -> Unit)? = null): Modifier {
+    if (!enabled) return this
+    return pointerInput(pager, rtl) {
+        kotlinx.coroutines.coroutineScope {
+            awaitEachGesture {
+                val first = awaitFirstDown(requireUnconsumed = false)
+                var ignore = false
+                var moved = false
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    val change = event.changes.firstOrNull { it.id == first.id } ?: break
+                    if (event.changes.size > 1 || (change.pressed && change.isConsumed)) ignore = true
+                    if ((change.position - first.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                    if (!change.pressed && !ignore) {
+                        val delta = change.position - first.position
+                        val distance = kotlin.math.abs(delta.x)
+                        val x = first.position.x / size.width.coerceAtLeast(1)
+                        val step = when {
+                            distance >= maxOf(viewConfiguration.touchSlop * 2, size.width * .065f) &&
+                                distance > kotlin.math.abs(delta.y) * 1.2f -> if (delta.x < 0) 1 else -1
+                            moved || center == null -> 0
+                            x < .28f -> -1
+                            x > .72f -> 1
+                            else -> { center(); 0 }
+                        } * (if (rtl) -1 else 1)
+                        if (step != 0) {
+                            launch {
+                                val target = pager.currentPage + step
+                                if (target in 0 until pager.pageCount) pager.scrollToPage(target)
+                            }
+                        }
+                    }
+                } while (change.pressed)
+            }
+        }
+    }
+}
+
 private class ZoomState {
     var scale by mutableFloatStateOf(1f)
     var offset by mutableStateOf(Offset.Zero)
@@ -415,6 +479,7 @@ private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String)
 fun PdfReaderContent(
     pdf: PdfBook,
     mode: ReadingMode,
+    animated: Boolean,
     initialPage: Int,
     jumpRequest: Int?,
     onJumpHandled: () -> Unit,
@@ -428,18 +493,19 @@ fun PdfReaderContent(
     if (mode == ReadingMode.HORIZONTAL) {
         val pager = rememberPagerState(initialPage = start, pageCount = { pdf.pageCount })
         LaunchedEffect(pager) {
-            snapshotFlow { pager.currentPage }.collect { index ->
+            snapshotFlow { pager.settledPage }.collect { index ->
                 onPosition(pagePosition(index, pdf.pageCount))
             }
         }
         LaunchedEffect(jumpRequest) {
             val target = jumpRequest ?: return@LaunchedEffect
-            if (target in 0 until pdf.pageCount) pager.animateScrollToPage(target)
+            if (target in 0 until pdf.pageCount) pager.scrollToPage(target)
             onJumpHandled()
         }
         HorizontalPager(
             state = pager,
-            modifier = modifier.fillMaxSize(),
+            userScrollEnabled = animated,
+            modifier = modifier.fillMaxSize().quickSwipe(pager, false, !animated),
             beyondViewportPageCount = 1,
             pageSpacing = 0.dp,
         ) { index ->

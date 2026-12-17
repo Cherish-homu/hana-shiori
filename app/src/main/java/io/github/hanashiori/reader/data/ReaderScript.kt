@@ -87,7 +87,7 @@ internal fun readerScript(): String = """
     const section=sectionFor(spine);if(!section)return false;
     const horizontal=document.body.classList.contains('horizontal'),viewport=horizontal?window.innerWidth:window.innerHeight;
     const start=axisStart(section),span=sectionSpan(section),max=Math.max(0,span-viewport),target=start+max*Math.max(0,Math.min(1,fraction||0));
-    if(horizontal)document.body.scrollTo({left:target,top:0,behavior:'auto'});else window.scrollTo({left:0,top:target,behavior:'auto'});
+    if(horizontal)document.body.scrollTo({left:Math.round(target/viewport)*viewport,top:0,behavior:'auto'});else window.scrollTo({left:0,top:target,behavior:'auto'});
     schedule();return true;
   }
   function rawGoPage(spine,page){
@@ -114,9 +114,9 @@ internal fun readerScript(): String = """
     // Restore a vertical pixel anchor before the browser paints. A delayed
     // fractional restore can pull a live fling backwards two frames later.
     if(verticalAnchor){const delta=verticalAnchor.getBoundingClientRect().top-anchorTop;if(Math.abs(delta)>.5)window.scrollTo({top:Math.max(0,anchorScroll+delta),behavior:'auto'});}
+    if(saved&&!verticalAnchor)rawGoPosition(saved.spine,saved.fraction);
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       windowMutation=false;
-      if(saved&&!verticalAnchor)rawGoPosition(saved.spine,saved.fraction);
       refreshImages();schedule();
     }));
   }
@@ -239,8 +239,23 @@ internal fun readerScript(): String = """
       }
     });return JSON.stringify(result);
   }
+  // Keep links and text selection in the live document. A horizontal swipe
+  // commits one column without capturing the WebView or animating scrollLeft.
+  let touch=null;
+  document.addEventListener('touchstart',e=>{
+    touch=window.Hana?.direct && e.touches.length===1 ? e.touches[0] : null;
+  },{passive:true});
+  document.addEventListener('touchcancel',()=>{touch=null;});
+  document.addEventListener('touchend',e=>{
+    const start=touch;touch=null;
+    if(!start||!window.Hana.direct||e.touches.length||!e.changedTouches.length||window.getSelection()?.isCollapsed===false)return;
+    const dx=e.changedTouches[0].clientX-start.clientX,dy=e.changedTouches[0].clientY-start.clientY;
+    if(Math.abs(dx)<Math.max(24,innerWidth*.065)||Math.abs(dx)<Math.abs(dy)*1.2)return;
+    if(e.cancelable)e.preventDefault();
+    window.Hana.turnPage((dx<0?1:-1)*(window.Hana.rtl?-1:1));
+  },{passive:false});
   document.addEventListener('click',event=>{
-    const a=event.target.closest?.('a[href]');if(!a){if(document.body.classList.contains('vertical')){try{HanaPos.tap(event.clientX/innerWidth,event.clientY/innerHeight);}catch(e){}}return;}event.preventDefault();
+    const a=event.target.closest?.('a[href]');if(!a){if(window.Hana.direct||document.body.classList.contains('vertical')){try{HanaPos.tap(event.clientX/innerWidth,event.clientY/innerHeight);}catch(e){}}return;}event.preventDefault();
     if(a.dataset.hanaNote){try{HanaPos.note(a.dataset.hanaNote);}catch(e){}return;}
     if(a.hasAttribute('data-hana-spine')){try{HanaPos.navigation(true);}catch(e){}window.Hana.goLink(Number(a.dataset.hanaSpine),a.dataset.hanaFragment||'').finally(()=>{try{HanaPos.navigation(false);}catch(e){}});}
     else if(a.hasAttribute('data-hana-missing')){try{HanaPos.notice('这条链接的目标文件不存在或不属于可阅读页面');}catch(e){}}
@@ -251,6 +266,7 @@ internal fun readerScript(): String = """
       const saved=virtualized?{spine:last.chapter,fraction:last.spineFraction||0}:{percent:last.percent||0};
       modeChanging=true;
       const horizontal=mode==='horizontal';
+      document.body.style.touchAction=horizontal&&window.Hana.direct?'pan-y pinch-zoom':'auto';
       document.documentElement.classList.toggle('horizontal',horizontal);
       document.documentElement.classList.toggle('vertical',!horizontal);
       document.body.classList.toggle('horizontal',horizontal);
@@ -436,6 +452,10 @@ internal fun readerScript(): String = """
         const width=window.innerWidth;
         const maxPage=Math.max(0,Math.ceil(body.scrollWidth/width)-1);
         const page=Math.round(body.scrollLeft/width);
+        if(window.Hana.direct){
+          window.Hana.goGlobalPage(page+delta);
+          return;
+        }
         body.scrollTo({left:Math.max(0,Math.min(maxPage,page+delta))*width,top:0,behavior:'smooth'});
       }else{
         window.scrollBy({left:0,top:window.innerHeight*.84*delta,behavior:'smooth'});

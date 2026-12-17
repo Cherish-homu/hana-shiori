@@ -307,6 +307,7 @@ fun ReaderScreen(
                                 contentDir = doc.source.contentDir,
                                 mode = settings.mode,
                                 fit = settings.fixedFit,
+                                pageCurl = settings.pageCurl,
                                 rightToLeft = pageRightToLeft,
                                 initialPage = position.spine,
                                 jumpRequest = jumpRequest,
@@ -321,6 +322,7 @@ fun ReaderScreen(
                         is LoadedDocument.Pdf -> {
                             PdfReaderContent(
                                 pdf = doc.pdf,
+                                animated = settings.pageCurl,
                                 mode = settings.mode,
                                 initialPage = initialPage,
                                 jumpRequest = jumpRequest,
@@ -548,11 +550,11 @@ private fun ReaderBottomBar(
     Surface(
         color = Cream.copy(alpha = 0.97f),
         contentColor = Ink,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        shadowElevation = 8.dp,
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        shadowElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp),
     ) {
-        Column(Modifier.navigationBarsPadding().padding(top = 8.dp, bottom = 6.dp)) {
+        Column(Modifier.padding(top = 12.dp, bottom = 4.dp)) {
             Text(
                 progressLabel,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -820,6 +822,21 @@ private fun SettingsSheet(
                 )
             }
 
+            if (settings.mode == ReadingMode.HORIZONTAL) {
+                val curlAvailable = textMode || (doc is LoadedDocument.Fixed && doc.source.pages.all { it.simpleImage != null })
+                Row(
+                    Modifier.fillMaxWidth().clickable { onChange(settings.copy(pageCurl = !settings.pageCurl)) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (curlAvailable) "仿真卷页" else "滑动动画", color = Ink)
+                        Text(if (settings.pageCurl) "关闭后可快速连续翻页" else "已使用快速翻页",
+                            color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = settings.pageCurl, onCheckedChange = { onChange(settings.copy(pageCurl = it)) })
+                }
+            }
             Spacer(Modifier.height(10.dp))
             Row(
                 Modifier.fillMaxWidth().clickable { onChange(settings.copy(volumeKeyPaging = !settings.volumeKeyPaging)) },

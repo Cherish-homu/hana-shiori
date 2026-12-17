@@ -116,6 +116,7 @@ private fun HanaApp(vm: ReaderViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val shelfState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var openSeriesId by rememberSaveable { mutableStateOf<String?>(null) }
     var openBookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingSave by remember { mutableStateOf<Book?>(null) }
@@ -200,15 +201,17 @@ private fun HanaApp(vm: ReaderViewModel) {
                 }
             }
             else -> {
-                LibraryScreen(
-                    vm = vm,
-                    onOpenBook = openBook,
-                    onOpenSeries = { openSeriesId = it },
-                    onImportFiles = { importFiles.launch(arrayOf("*/*")) },
-                    onImportFolder = { importFolder.launch(null as Uri?) },
-                    onSaveBook = requestSave,
-                    onMessage = showMessage,
-                )
+                shelfState.SaveableStateProvider("shelf") {
+                    LibraryScreen(
+                        vm = vm,
+                        onOpenBook = openBook,
+                        onOpenSeries = { openSeriesId = it },
+                        onImportFiles = { importFiles.launch(arrayOf("*/*")) },
+                        onImportFolder = { importFolder.launch(null as Uri?) },
+                        onSaveBook = requestSave,
+                        onMessage = showMessage,
+                    )
+                }
             }
         }
 
