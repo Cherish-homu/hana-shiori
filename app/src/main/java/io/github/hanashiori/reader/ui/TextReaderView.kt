@@ -278,6 +278,7 @@ fun TextReaderView(
         modifier = Modifier.fillMaxSize(),
         factory = {
             WebView(context).apply {
+                this.settings.blockNetworkLoads = true
                 setBackgroundColor(bg)
                 overScrollMode = View.OVER_SCROLL_NEVER
                 isVerticalScrollBarEnabled = false
@@ -325,7 +326,7 @@ fun TextReaderView(
                     override fun shouldInterceptRequest(
                         view: WebView,
                         request: WebResourceRequest,
-                    ): WebResourceResponse? = loader.shouldInterceptRequest(request.url)
+                    ): WebResourceResponse? = loader.shouldInterceptRequest(request.url) ?: WebResourceResponse("text/plain", "UTF-8", null)
 
                     override fun shouldOverrideUrlLoading(
                         view: WebView,

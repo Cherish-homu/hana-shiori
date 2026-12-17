@@ -30,6 +30,11 @@ class ImportEngine(
     private val context: Context,
     private val repo: LibraryRepository,
 ) {
+    suspend fun importGenerated(file: File, title: String): ImportReport = withContext(Dispatchers.IO) {
+        val name = title.take(55).replace(Regex("""[\\/:*?"<>|]"""), "_") + ".epub"
+        importSources(listOf(SourceItem(Uri.fromFile(file), name)), allowSeries = false)
+    }
+
     suspend fun importUris(
         ctx: Context,
         uris: List<Uri>,
@@ -87,6 +92,7 @@ class ImportEngine(
         val prepared = mutableListOf<Prepared>()
         val issues = mutableListOf<ImportIssue>()
         var duplicates = 0
+        var existingId: String? = null
         var linkedExisting = 0
 
         sources.forEach { source ->
@@ -108,9 +114,10 @@ class ImportEngine(
                 issues += ImportIssue(source.name, "文件为空或无法打开")
                 return@forEach
             }
-            val reference = source.uri.takeIf { BookFiles.retain(context, it) }?.toString()
+            val reference = source.uri.takeIf { it.scheme == "content" && BookFiles.retain(context, it) }?.toString()
             if (sha in knownHashes) {
                 val existing = snapshot.books.firstOrNull { it.sha256 == sha }
+                existingId = existing?.id
                 if (reference != null && existing != null) {
                     linkedExisting++
                     val old = repo.originalFile(existing)
@@ -195,7 +202,7 @@ class ImportEngine(
             }
         }
 
-        if (prepared.isEmpty()) return ImportReport(0, duplicates, issues, linked = linkedExisting)
+        if (prepared.isEmpty()) return ImportReport(0, duplicates, issues, linked = linkedExisting, bookId = existingId)
 
         val seriesById = mutableMapOf<String, Series>()
         val seriesNames = mutableSetOf<String>()
@@ -258,6 +265,7 @@ class ImportEngine(
         }
         return ImportReport(
             imported = addedBooks.size,
+            bookId = addedBooks.singleOrNull()?.id,
             duplicates = duplicates,
             issues = issues,
             seriesAdded = seriesNames.toList(),

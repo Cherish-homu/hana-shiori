@@ -8,7 +8,13 @@ internal fun readerScript(): String = """
   const templates=[...book.querySelectorAll('template.hana-chapter-template')];
   const templateBySpine=new Map(templates.map(t=>[parseInt(t.dataset.spine||'0',10),t]));
   const spineOrder=templates.map(t=>parseInt(t.dataset.spine||'0',10)).sort((a,b)=>a-b);
+  const ordinalBySpine=new Map(spineOrder.map((spine,i)=>[spine,i]));
+  function ordinalOf(spine){const index=ordinalBySpine.get(spine);return index===undefined?-1:index;}
+  // Keep inert templates accessible via templateBySpine, outside the live
+  // chapter list that progress, layout and scroll events walk every frame.
+  templates.forEach(t=>t.remove());
   const virtualized=templates.length>0;
+  let reportedLayout=null;
   if(virtualized)document.documentElement.style.overflowAnchor='none';
   let last={percent:0,chapter:0,page:0,pages:1};
   let scheduled=false;
@@ -61,7 +67,7 @@ internal fun readerScript(): String = """
   function layoutKey(){return activeSections().map(s=>s.dataset.spine+":"+Math.round(axisStart(s))+":"+Math.round(sectionSpan(s))).join("|")+":"+document.body.scrollWidth+":"+innerWidth+":"+innerHeight;}
   function activeSections(){return [...book.children].filter(e=>e.matches&&e.matches('section.chapter')).sort((a,b)=>parseInt(a.dataset.spine||'0',10)-parseInt(b.dataset.spine||'0',10));}
   function sectionFor(spine){return activeSections().find(s=>parseInt(s.dataset.spine||'0',10)===spine)||null;}
-  function needsCenter(spine){const ord=spineOrder.indexOf(spine),active=activeSections();if(ord<0||!active.length)return true;const first=spineOrder.indexOf(parseInt(active[0].dataset.spine||'0',10)),last=spineOrder.indexOf(parseInt(active[active.length-1].dataset.spine||'0',10));return (ord===first&&ord>0)||(ord===last&&ord<spineOrder.length-1);}
+  function needsCenter(spine){const ord=ordinalOf(spine),active=activeSections();if(ord<0||!active.length)return true;const first=ordinalOf(parseInt(active[0].dataset.spine||'0',10)),last=ordinalOf(parseInt(active[active.length-1].dataset.spine||'0',10));return (ord===first&&ord>0)||(ord===last&&ord<spineOrder.length-1);}
   function axisPosition(){return document.body.classList.contains('horizontal')?document.body.scrollLeft:window.scrollY;}
   function axisStart(section){const r=section.getBoundingClientRect();return document.body.classList.contains('horizontal')?r.left+document.body.scrollLeft:r.top+window.scrollY;}
   function sectionSpan(section){
@@ -91,7 +97,7 @@ internal fun readerScript(): String = """
   }
   function refreshChapterWindow(centerSpine,preserve){
     if(!virtualized)return;
-    const center=spineOrder.indexOf(centerSpine);if(center<0)return;
+    const center=ordinalOf(centerSpine);if(center<0)return;
     const saved=preserve?positionFor(chapterAt()):null;
     const verticalAnchor=saved&&!document.body.classList.contains('horizontal')?sectionFor(saved.spine):null;
     const anchorTop=verticalAnchor?verticalAnchor.getBoundingClientRect().top:0;
@@ -160,7 +166,7 @@ internal fun readerScript(): String = """
     const horizontal=document.body.classList.contains('horizontal');
     const body=document.body;
     if(virtualized){
-      const spine=chapterAt(),ord=Math.max(0,spineOrder.indexOf(spine)),local=positionFor(spine),f=local?local.fraction:0;
+      const spine=chapterAt(),ord=Math.max(0,ordinalOf(spine)),local=positionFor(spine),f=local?local.fraction:0;
       const viewport=horizontal?window.innerWidth:window.innerHeight;
       // PageCurl snapshots address the active DOM window as a single page strip.
       // Counting only the current spine makes a one-page cover report pages=1,
@@ -183,9 +189,9 @@ internal fun readerScript(): String = """
     scheduled=false;
     if(windowMutation||modeChanging||snapshotting||navigating)return;
     last=metrics();
-    try{HanaPos.layout(layoutKey());}catch(e){}
+    try{const key=layoutKey();if(key!==reportedLayout){HanaPos.layout(key);reportedLayout=key;}}catch(e){}
     try { HanaPos.update(last.percent,last.chapter,chapterLabel(last.chapter),last.page,last.pages,last.spineFraction||0); } catch(e){}
-    if(virtualized){const ord=spineOrder.indexOf(last.chapter),active=activeSections(),first=active.length?spineOrder.indexOf(parseInt(active[0].dataset.spine||'0',10)):0,lastOrd=active.length?spineOrder.indexOf(parseInt(active[active.length-1].dataset.spine||'0',10)):0;if((ord<=first&&ord>0)||(ord>=lastOrd&&ord<spineOrder.length-1))refreshChapterWindow(last.chapter,true);}
+    if(virtualized){const ord=ordinalOf(last.chapter),active=activeSections(),first=active.length?ordinalOf(parseInt(active[0].dataset.spine||'0',10)):0,lastOrd=active.length?ordinalOf(parseInt(active[active.length-1].dataset.spine||'0',10)):0;if((ord<=first&&ord>0)||(ord>=lastOrd&&ord<spineOrder.length-1))refreshChapterWindow(last.chapter,true);}
   }
   function schedule(){
     if(!scheduled){scheduled=true;requestAnimationFrame(report);}
@@ -333,7 +339,7 @@ internal fun readerScript(): String = """
     },
     setStartPosition:function(spine,page,spineFraction,globalFraction){
       if(!virtualized){window.Hana.goPercent(globalFraction||0);return;}
-      const valid=templateBySpine.has(spine),ord=valid?spineOrder.indexOf(spine):Math.min(spineOrder.length-1,Math.floor(Math.max(0,globalFraction||0)*spineOrder.length));
+      const valid=templateBySpine.has(spine),ord=valid?ordinalOf(spine):Math.min(spineOrder.length-1,Math.floor(Math.max(0,globalFraction||0)*spineOrder.length));
       const target=spineOrder[Math.max(0,ord)]||spineOrder[0]||0;
       let fraction=spineFraction>=0?spineFraction:Math.max(0,Math.min(1,(globalFraction||0)*spineOrder.length-Math.max(0,ord)));
       if(spineFraction<0&&page>0&&ord===0)fraction=Math.max(fraction,Math.min(1,page/Math.max(1,spineOrder.length)));

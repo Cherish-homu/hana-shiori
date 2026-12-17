@@ -2,15 +2,37 @@
 
 <img src="icon-512.png" width="96" height="96" alt="花栞图标">
 
-[下载最新版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
+[下载 0.1.11 测试版 APK](https://github.com/Cherish-homu/hana-shiori/releases/download/v0.1.11/Hana-Shiori-0.1.11.apk) · [测试版说明](https://github.com/Cherish-homu/hana-shiori/releases/tag/v0.1.11) · [最新稳定版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
 
-一款完全本地、离线、开源的简体中文 Android 漫画与小说阅读器。支持 EPUB 漫画与小说、PDF、DOCX、TXT、系列分卷及原文件分享。
+一款支持本地离线阅读与百合会帖子导入的开源简体中文 Android 漫画与小说阅读器。支持 EPUB 漫画与小说、PDF、DOCX、TXT、系列分卷及原文件分享。
 
-- 本地修复版本：`0.1.10-r10`（Android versionName `0.1.10`，versionCode 12；尚未发布到 GitHub）
+- 测试版本：`0.1.11`（versionCode 13）
 - 包名：`io.github.hanashiori.reader`
 - 最低系统：Android 8.0（API 26）
-- 网络权限：**没有**。APK 内不含 `INTERNET` 权限，不登录、不统计、不下载字体。
+- 新增 INTERNET 权限，用于百合会站内浏览、登录和导入。阅读书籍的 WebView 禁用网络加载。
 - 许可证：GPL-3.0-or-later（源码见本目录）
+
+## 0.1.11 测试版 · 将百合会帖子保存为 EPUB
+
+1. 在书架顶部点 **导入 → 百合会链接 → EPUB**，粘贴单篇主题的 HTTPS 链接。支持 `thread-…html` 和 `forum.php?mod=viewthread&tid=…` 两种地址。
+2. 如果帖子要求登录，点 **登录百合会 / 浏览选帖**，在论坛网页完成登录，打开目标帖子后点 **选此帖**。
+3. 选择模式，点 **生成并阅读**。请保持应用在前台。生成的书会自动加入书架并打开，长按书籍选择 **保存原文件** 即可导出 EPUB。
+
+| 模式 | 适合的帖子 | 生成方式 |
+| --- | --- | --- |
+| 图文 | 带插图的小说 | 按楼层分章，保留正文和站内图片 |
+| 纯文字 | 小说、随笔 | 仅保留文字，跳过图片 |
+| 漫画 | 图片连载 | 每张图片单独一页，忽略文字 |
+
+默认从第一页开始，只收楼主发言。多人接力更新时可以取消筛选，其他读者的评论也会收录。相同文件按内容哈希去重，帖子更新后重新导入可能生成新书。
+
+**权限和范围**　登录状态由本机 WebView 保存，可在论坛退出。仅保存获准离线阅读的内容。支持标准电脑版主题帖和站内 JPEG、PNG、GIF 附件，不支持整版下载、外链网盘、压缩包或无权查看的内容。
+
+**单次上限**　最多 50 个论坛页、1000 张图、1500 个章节或图片页、800 万字、400 MB。单页 HTML 上限 5 MB，单图 16 MB。
+
+**阅读优化**　PDF 改为按需打开页面，最近渲染的位图缓存最多占应用堆上限的 10%，且不超过 32 MiB。长篇小说滚动时只遍历当前加载的章节，按编号查找章节位置。
+
+**测试范围**　Android 15 模拟器已验证公开帖图文导入和漫画翻页。需要登录的轻小说翻译、漫画板块尚未实测。欢迎通过 [Issues](https://github.com/Cherish-homu/hana-shiori/issues) 反馈机型、系统版本、导入模式和错误提示，请勿提交账号、密码、Cookie 或私密内容。
 
 ## r10 翻页修复
 

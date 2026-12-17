@@ -1,0 +1,169 @@
+package io.github.hanashiori.reader.ui
+
+import android.annotation.SuppressLint
+import android.webkit.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.hanashiori.reader.ReaderViewModel
+import io.github.hanashiori.reader.data.*
+import kotlinx.coroutines.*
+import java.io.File
+
+@Composable
+internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var link by remember { mutableStateOf("") }
+    var browser by remember { mutableStateOf<String?>(null) }
+    var onlyAuthor by remember { mutableStateOf(true) }
+    var mode by remember { mutableStateOf(ForumMode.MIXED) }
+    var message by remember { mutableStateOf("") }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var committing by remember { mutableStateOf(false) }
+    val tid = threadId(link.trim())
+    if (browser != null) {
+        ForumBrowser(browser!!, { browser = null }) {
+            link = it
+            browser = null
+            message = ""
+        }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = { if (job == null) close() },
+        title = { Text("百合会 · 导入帖子") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (job == null) {
+                    OutlinedTextField(link, { link = it; message = "" }, label = { Text("粘贴帖子链接") },
+                        modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                    TextButton(onClick = {
+                        browser = tid?.let { "${FORUM}thread-$it-1-1.html" } ?: "${FORUM}forum.php"
+                    }) { Text("登录百合会 / 浏览选帖") }
+                    if (link.isNotBlank() && tid == null) Text("请粘贴 bbs.yamibo.com 的 HTTPS 主题帖，或通过浏览选帖。")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ForumMode.entries.forEach { item ->
+                            FilterChip(mode == item, { mode = item }, { Text(item.label) })
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(onlyAuthor, { onlyAuthor = it })
+                        Text("只收楼主发言")
+                    }
+                    Text(when (mode) {
+                        ForumMode.COMIC -> "只收图片，一图一页。"
+                        ForumMode.MIXED -> "保留文字和站内插图，按楼层分章。"
+                        ForumMode.TEXT -> "仅收文字，忽略全部图片。"
+                    } + " 从第一页开始，最多 50 页。请仅保存获准离线阅读的内容。")
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (message.isNotEmpty()) Text(message, color = if (job == null) MaterialTheme.colorScheme.error else Ink)
+            }
+        },
+        confirmButton = {
+            if (job == null) Button(enabled = tid != null && !vm.importing, onClick = {
+                val id = tid ?: return@Button
+                message = "正在连接论坛"
+                job = scope.launch {
+                    var temp: File? = null
+                    try {
+                        val cookies = CookieManager.getInstance()
+                        val title = withContext(Dispatchers.IO) {
+                            val file = File.createTempFile("thread-", ".epub", context.cacheDir)
+                            temp = file
+                            val client = ForumClient(cookies::getCookie) { ensureActive() }
+                            buildForumBook(file, id, mode, onlyAuthor, { status ->
+                                launch(Dispatchers.Main) { message = status }
+                            }, client::fetch)
+                        }
+                        committing = true
+                        message = "正在加入书架"
+                        val book = vm.addForumBook(temp!!, title)
+                        close()
+                        open(book)
+                    } catch (e: CancellationException) {
+                        message = "已取消"
+                    } catch (e: java.io.IOException) {
+                        message = "网络或文件读写失败，请检查连接及剩余空间后重试。"
+                    } catch (e: Exception) {
+                        message = e.message ?: "导入失败，请检查帖子和登录状态"
+                    } finally {
+                        temp?.delete()
+                        committing = false
+                        job = null
+                    }
+                }
+            }) { Text("生成并阅读") }
+        },
+        dismissButton = {
+            TextButton(enabled = !committing, onClick = {
+                if (job == null) close() else {
+                    message = "正在取消…"
+                    job?.cancel()
+                }
+            }) { Text(if (job == null) "关闭" else "取消导入") }
+        },
+    )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun ForumBrowser(start: String, close: () -> Unit, select: (String) -> Unit) {
+    var view by remember { mutableStateOf<WebView?>(null) }
+    var current by remember { mutableStateOf("") }
+    fun back() {
+        val web = view
+        if (web != null && web.canGoBack()) web.goBack() else close()
+    }
+    Dialog(onDismissRequest = { back() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { back() }) { Text("返回") }
+                    TextButton(onClick = close) { Text("关闭") }
+                    Button(onClick = { select(current) }, enabled = threadId(current) != null) { Text("选此帖") }
+                }
+                Text("bbs.yamibo.com · 登录状态保存在本机，可在论坛退出", Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
+                AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { context ->
+                    WebView(context).apply {
+                        view = this
+                        settings.javaScriptEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        setInitialScale(70)
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.userAgentString = FORUM_AGENT
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest) =
+                                !forumUrl(request.url.toString())
+                            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest) =
+                                if (forumUrl(request.url.toString())) null else WebResourceResponse("text/plain", "UTF-8", null)
+                            override fun onPageStarted(v: WebView, url: String, icon: android.graphics.Bitmap?) {
+                                // Some threads keep loading images long after the text is visible.
+                                current = url
+                            }
+                            override fun doUpdateVisitedHistory(v: WebView, url: String, reload: Boolean) {
+                                current = url
+                            }
+                        }
+                        loadUrl(start)
+                    }
+                }, onRelease = { it.stopLoading(); it.destroy() })
+            }
+        }
+    }
+}

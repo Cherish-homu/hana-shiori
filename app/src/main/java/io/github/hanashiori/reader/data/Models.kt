@@ -88,6 +88,7 @@ data class ImportReport(
     val seriesAdded: List<String> = emptyList(),
     val linked: Int = 0,
     val copied: Int = 0,
+    val bookId: String? = null,
 ) {
     val isEmpty: Boolean get() = imported == 0 && duplicates == 0 && issues.isEmpty()
     fun summary(): String {

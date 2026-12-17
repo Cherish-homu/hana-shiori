@@ -70,6 +70,8 @@ fun LibraryScreen(
     onSaveBook: (Book) -> Unit,
     onMessage: (String) -> Unit,
 ) {
+    var forum by remember { mutableStateOf(false) }
+    if (forum) ForumDialog(vm, { forum = false }, onOpenBook)
     val books = vm.books
     val series = vm.series
     var menuOpen by remember { mutableStateOf(false) }
@@ -107,6 +109,7 @@ fun LibraryScreen(
                 menuOpen = menuOpen,
                 onMenuOpen = { menuOpen = true },
                 onStorage = { showStorage = true },
+                onForum = { menuOpen = false; forum = true },
                 onMenuDismiss = { menuOpen = false },
                 onImportFiles = { menuOpen = false; onImportFiles() },
                 onImportFolder = { menuOpen = false; onImportFolder() },
@@ -194,6 +197,7 @@ private fun LibraryHeader(
     menuOpen: Boolean,
     onMenuOpen: () -> Unit,
     onStorage: () -> Unit,
+    onForum: () -> Unit,
     onMenuDismiss: () -> Unit,
     onImportFiles: () -> Unit,
     onImportFolder: () -> Unit,
@@ -239,6 +243,10 @@ private fun LibraryHeader(
                     text = { Text("导入文件夹") },
                     leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
                     onClick = onImportFolder,
+                )
+                DropdownMenuItem(
+                    text = { Text("百合会链接 → EPUB") },
+                    onClick = onForum,
                 )
             }
         }

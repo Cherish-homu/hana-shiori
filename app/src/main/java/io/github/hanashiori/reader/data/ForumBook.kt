@@ -1,0 +1,132 @@
+package io.github.hanashiori.reader.data
+
+import android.graphics.BitmapFactory
+import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+internal enum class ForumMode(val label: String) { MIXED("图文"), TEXT("纯文字"), COMIC("漫画") }
+
+private fun xml(value: String) = value.replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]"), "")
+    .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+private fun ZipOutputStream.entry(path: String, bytes: ByteArray) {
+    putNextEntry(ZipEntry(path).apply {
+        time = 946684800000L
+        if (path == "mimetype" || path.startsWith("img")) {
+            method = ZipEntry.STORED
+            size = bytes.size.toLong()
+            crc = CRC32().apply { update(bytes) }.value
+        }
+    })
+    write(bytes)
+    closeEntry()
+}
+
+internal fun buildForumBook(
+    target: File, tid: String, mode: ForumMode, onlyAuthor: Boolean,
+    progress: (String) -> Unit, fetch: (String, String, Boolean) -> ByteArray,
+): String {
+    require(tid.matches(Regex("[0-9]+")))
+    val source = "${FORUM}thread-$tid-1-1.html"
+    val manifest = StringBuilder()
+    val spine = StringBuilder()
+    val nav = StringBuilder()
+    val seen = mutableSetOf<String>()
+    var title = ""
+    var author = ""
+    var uid = ""
+    val dateFormat = DateTimeFormatter.ofPattern("yyyy-M-d H:mm", java.util.Locale.ROOT)
+    var latest: java.time.Instant? = null
+    var chapters = 0
+    var images = 0
+    var chars = 0
+    ZipOutputStream(target.outputStream().buffered()).use { zip ->
+        fun put(path: String, value: String) = zip.entry(path, value.toByteArray())
+        fun xhtml(label: String, body: String, head: String = "") = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${xml(label)}</title>$head<style>img{max-width:100%;height:auto}</style></head><body>$body</body></html>"""
+        fun chapter(body: String, label: String, head: String = "") {
+            require(++chapters <= 1500) { "超过 1500 章或图片页上限" }
+            val id = "c$chapters"
+            put("$id.xhtml", xhtml(label, body, head))
+            manifest.append("""<item id="$id" href="$id.xhtml" media-type="application/xhtml+xml"/>""")
+            spine.append("""<itemref idref="$id"/>""")
+            nav.append("""<li><a href="$id.xhtml">${xml(label)}</a></li>""")
+        }
+        put("mimetype", "application/epub+zip")
+        put("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+        for (page in 1..50) {
+            progress("正在读取第 $page 页")
+            val url = "${FORUM}thread-$tid-$page-1.html"
+            val parsed = parseThread(fetch(url, source, false).toString(Charsets.UTF_8), url)
+            if (page == 1) {
+                title = parsed.title
+                uid = parsed.posts.first().uid
+                author = parsed.posts.first().name
+                require(!onlyAuthor || uid.isNotEmpty()) { "无法识别楼主，请确认帖子或取消只看楼主" }
+            }
+            val before = seen.size
+            for (post in parsed.posts) {
+                if (!seen.add(post.id) || onlyAuthor && uid != post.uid) continue
+                post.timestamp?.let {
+                    val date = runCatching { LocalDateTime.parse(it, dateFormat).toInstant(ZoneOffset.ofHours(8)) }.getOrNull()
+                    if (date != null && (latest == null || date.isAfter(latest))) latest = date
+                }
+                val body = StringBuilder()
+                for (part in post.parts) {
+                    if (part.image.isEmpty()) {
+                        if (mode != ForumMode.COMIC) {
+                            chars += part.text.length
+                            require(chars <= 8_000_000) { "正文超过 800 万字上限" }
+                            body.append("<p>${xml(part.text)}</p>")
+                        }
+                    } else if (mode != ForumMode.TEXT) {
+                        require(++images <= 1000) { "超过 1000 张图片上限" }
+                        progress("第 $page 页 · 正在下载第 $images 张图片")
+                        val data = fetch(part.image, url, true)
+                        val ext = when {
+                            data.size > 3 && data[0] == (-1).toByte() && data[1] == (-40).toByte() -> "jpeg"
+                            data.size > 8 && String(data, 1, 3) == "PNG" -> "png"
+                            data.size > 6 && String(data, 0, 3) == "GIF" -> "gif"
+                            else -> error("第 $images 张图片无权限或不支持，仅支持 JPEG、PNG、GIF")
+                        }
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "第 $images 张图片无法解码" }
+                        val id = "img$images"
+                        val cover = if (images == 1) " properties=\"cover-image\"" else ""
+                        zip.entry("$id.$ext", data)
+                        manifest.append("""<item id="$id" href="$id.$ext" media-type="image/$ext"$cover/>""")
+                        val tag = """<img src="$id.$ext" alt="插图 $images"/>"""
+                        if (mode == ForumMode.COMIC) {
+                            val head = """<meta name="viewport" content="width=${bounds.outWidth}, height=${bounds.outHeight}"/><style>body{margin:0}</style>"""
+                            chapter(tag, "第 $images 页", head)
+                        } else body.append(tag)
+                    }
+                }
+                if (body.isNotEmpty()) {
+                    val heading = post.parts.firstOrNull { it.text.isNotBlank() }?.text?.take(36)
+                    chapter(body.toString(), heading ?: "第 ${chapters + 1} 节")
+                }
+            }
+            require(seen.size > before) { "论坛分页重复，已停止导入" }
+            if (!parsed.next) break
+            require(page < 50) { "超过 50 页上限，请选择较短的主题" }
+        }
+        require(chapters > 0) { "没有可导入的内容，请检查权限、楼主筛选和导入模式" }
+        progress("正在生成 EPUB · $chapters 节 · $images 张图")
+        put("nav.xhtml", xhtml("目录", """<nav epub:type="toc"><ol>$nav</ol></nav>"""))
+        val layout = if (mode == ForumMode.COMIC) """<meta property="rendition:layout">pre-paginated</meta>""" else ""
+        put("book.opf", """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="uid">$source#$mode-$onlyAuthor</dc:identifier><dc:title>${xml(title)}</dc:title>
+            <dc:creator>${xml(author)}</dc:creator><dc:language>zh</dc:language><dc:source>$source</dc:source>
+            <meta property="dcterms:modified">${latest ?: java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)}</meta>$layout</metadata>
+            <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest>
+            <spine>$spine</spine></package>""")
+    }
+    return title
+}

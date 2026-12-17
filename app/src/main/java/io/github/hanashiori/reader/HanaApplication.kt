@@ -66,6 +66,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    suspend fun addForumBook(file: File, title: String): String {
+        check(!importing) { "请等待当前导入完成" }
+        importing = true
+        try {
+            val report = importer.importGenerated(file, title)
+            val id = report.bookId ?: error(report.issues.firstOrNull()?.reason ?: "无法保存 EPUB")
+            val snapshot = withContext(Dispatchers.IO) { repo.load() }
+            books = snapshot.books
+            series = snapshot.series
+            return id
+        } finally {
+            importing = false
+        }
+    }
+
     fun refresh() {
         viewModelScope.launch {
             val snapshot = withContext(Dispatchers.IO) { repo.load() }

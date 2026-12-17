@@ -11,8 +11,20 @@ import org.jsoup.Jsoup
 
 /** Local corpus runner. No test books are packaged in either APK. */
 class LibraryRegressionRunner : Instrumentation() {
-    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments);start() }
+    private var forum = false
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        forum = arguments?.getString("forum") == "true"
+        start()
+    }
     override fun onStart() {
+        if (forum) {
+            val result = runCatching { forumRegression(targetContext) }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Forum import passed")
+            })
+            return
+        }
         val input = File(targetContext.cacheDir, "regression-input")
         val output = File(targetContext.cacheDir, "regression-results.jsonl")
         output.writeText("")
@@ -63,7 +75,7 @@ class LibraryRegressionRunner : Instrumentation() {
                     }
                     "pdf" -> PdfBook(file).use { pdf ->
                         check(pdf.pageCount > 0);row.put("pages", pdf.pageCount)
-                        val image = pdf.render(0, 480);check(image != null);image.recycle()
+                        val image = pdf.render(0, 480);check(image != null);check(pdf.render(0, 480) === image)
                     }
                     "docx" -> {
                         val doc = DocxParser.open(file, derived)

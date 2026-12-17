@@ -362,6 +362,7 @@ private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String)
     AndroidView(
         factory = {
             WebView(context).apply {
+                settings.blockNetworkLoads = true
                 // Fixed HTML pages must render inside the pager's clipping
                 // bounds, including when a neighbour is being composed.
                 setLayerType(View.LAYER_TYPE_SOFTWARE, null)
@@ -390,7 +391,7 @@ private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String)
                         if (onTap != null) view.evaluateJavascript("if(!window.hanaTapBound){window.hanaTapBound=true;document.addEventListener('click',e=>{if(!e.target.closest?.('a[href]'))HanaFixedTap.tap();});}", null)
                     }
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-                        loader.shouldInterceptRequest(request.url)
+                        loader.shouldInterceptRequest(request.url) ?: WebResourceResponse("text/plain", "UTF-8", null)
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         if (!request.isForMainFrame) return false
                         val url = request.url.toString()
@@ -465,24 +466,17 @@ fun PdfReaderContent(
             onJumpHandled()
         }
         LazyColumn(state = listState, modifier = modifier.fillMaxSize().background(Color.Black)) {
-            itemsIndexed((0 until pdf.pageCount).toList(), key = { _, p -> p }) { _, index ->
-                BoxWithAspect(aspect = 1f / pdf.aspects.getOrElse(index) { 1.4f }) {
-                    PdfPageBitmap(
-                        pdf = pdf,
-                        index = index,
-                        widthPx = widthPx,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.FillWidth,
-                    )
-                }
+            items(pdf.pageCount) { index ->
+                PdfPageBitmap(
+                    pdf = pdf,
+                    index = index,
+                    widthPx = widthPx,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentScale = ContentScale.FillWidth,
+                )
             }
         }
     }
-}
-
-@Composable
-private fun BoxWithAspect(aspect: Float, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth().aspectRatio(aspect.coerceIn(0.25f, 4f))) { content() }
 }
 
 private fun pagePosition(index: Int, count: Int) = ReadingPosition(
@@ -500,14 +494,15 @@ private fun PdfPageBitmap(
     modifier: Modifier,
     contentScale: ContentScale,
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, index, widthPx) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, pdf, index, widthPx) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             pdf.render(index, widthPx)?.asImageBitmap()
         }
     }
     val current = bitmap
     if (current == null) {
-        Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        val loading = if (contentScale == ContentScale.FillWidth) modifier.aspectRatio(1f / 1.4f) else modifier
+        Box(loading.background(Color.Black), contentAlignment = Alignment.Center) {
             androidx.compose.material3.CircularProgressIndicator(
                 color = Color(0xFFC7B5FF),
                 modifier = Modifier.width(28.dp).height(28.dp),

@@ -59,29 +59,34 @@ class PdfBook(private val pfd: ParcelFileDescriptor) : AutoCloseable {
     constructor(file: File) : this(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
     private val renderer = PdfRenderer(pfd)
     val pageCount: Int = renderer.pageCount
-    val aspects: List<Float> = buildList {
-        for (i in 0 until pageCount) {
-            val page = renderer.openPage(i)
-            add(page.height.toFloat() / page.width.coerceAtLeast(1))
-            page.close()
-        }
+    private val pages = object : android.util.LruCache<Pair<Int, Int>, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 10).coerceAtMost(32L * 1024 * 1024).toInt()
+    ) {
+        override fun sizeOf(key: Pair<Int, Int>, value: Bitmap) = value.allocationByteCount
     }
 
     @Synchronized
     fun render(index: Int, width: Int): Bitmap? {
         if (index !in 0 until pageCount || width <= 0) return null
+        val key = index to width
+        pages.get(key)?.let { return it }
         return runCatching {
-            val page = renderer.openPage(index)
-            val height = (width * aspects[index]).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(android.graphics.Color.WHITE)
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            page.close()
-            bitmap
+            renderer.openPage(index).use { page ->
+                val ratio = page.height.toDouble() / page.width.coerceAtLeast(1)
+                val w = minOf(width, kotlin.math.sqrt(4_000_000 / ratio).toInt(), (8192 / ratio).toInt()).coerceAtLeast(1)
+                val h = (w * ratio).toInt().coerceIn(1, 8192)
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                pages.put(key, bitmap)
+                bitmap
+            }
         }.getOrNull()
     }
 
+    @Synchronized
     override fun close() {
+        pages.evictAll()
         runCatching { renderer.close() }
         runCatching { pfd.close() }
     }
