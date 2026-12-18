@@ -1,6 +1,7 @@
 package io.github.hanashiori.reader.data
 
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -8,6 +9,8 @@ import java.time.format.DateTimeFormatter
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+
+internal const val MAX_THREAD_PAGES = 1000
 
 internal enum class ForumMode(val label: String) { MIXED("图文"), TEXT("纯文字"), COMIC("漫画") }
 
@@ -31,6 +34,7 @@ internal suspend fun buildForumBook(
     target: File, tid: String, mode: ForumMode, onlyAuthor: Boolean,
     progress: (String) -> Unit,
     browserPage: (suspend (String) -> ByteArray)? = null,
+    cache: ThreadCache? = null,
     fetch: (String, String, Boolean) -> ByteArray,
 ): String {
     require(tid.matches(Regex("[0-9]+")))
@@ -51,7 +55,7 @@ internal suspend fun buildForumBook(
         fun put(path: String, value: String) = zip.entry(path, value.toByteArray())
         fun xhtml(label: String, body: String, head: String = "") = """<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${xml(label)}</title>$head<style>img{max-width:100%;height:auto}</style></head><body>$body</body></html>"""
         fun chapter(body: String, label: String, head: String = "") {
-            require(++chapters <= 1500) { "超过 1500 章或图片页上限" }
+            require(++chapters <= 20000) { "超过 20000 章或图片页上限" }
             val id = "c$chapters"
             put("$id.xhtml", xhtml(label, body, head))
             manifest.append("""<item id="$id" href="$id.xhtml" media-type="application/xhtml+xml"/>""")
@@ -60,22 +64,34 @@ internal suspend fun buildForumBook(
         }
         put("mimetype", "application/epub+zip")
         put("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
-        for (page in 1..50) {
-            progress("正在读取第 $page 页")
+        var total: Int? = null
+        var imageBytes = 0L
+        var resume = cache?.readPage(1)
+        for (page in 1..MAX_THREAD_PAGES) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val saved = if (page > 1 && resume != null) cache?.readPage(page) else null
+            val action = if (saved == null) "正在读取" else "恢复断点"
+            progress("$action · 第 $page 页" + (total?.let { " / 共 $it 页" } ?: ""))
             val url = "${FORUM}thread-$tid-$page-1.html"
-            val html = browserPage?.invoke(url) ?: fetch(url, source, false)
-            val parsed = try {
+            val parsed = saved ?: try {
+                val html = browserPage?.invoke(url) ?: fetch(url, source, false)
                 parseThread(html.toString(Charsets.UTF_8), url)
-            } catch (e: IllegalArgumentException) {
-                error("第 $page 页：${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = if (e is java.io.IOException) "网络中断，请重试" else e.message
+                error("第 $page 页：$reason")
             }
+            if (page == 1 && parsed != resume || page > 1 && saved == null) resume = null
+            total = parsed.lastPage ?: total
             if (page == 1) {
                 title = parsed.title
                 uid = parsed.posts.first().uid
                 author = parsed.posts.first().name
                 require(!onlyAuthor || uid.isNotEmpty()) { "无法识别楼主，请确认帖子或取消只看楼主" }
             }
-            val before = seen.size
+            require(parsed.posts.any { it.id !in seen }) { "第 $page 页内容重复，请重新选帖" }
+            if (saved == null) cache?.savePage(page, parsed)
             for (post in parsed.posts) {
                 if (!seen.add(post.id) || onlyAuthor && uid != post.uid) continue
                 post.timestamp?.let {
@@ -91,18 +107,23 @@ internal suspend fun buildForumBook(
                             body.append("<p>${xml(part.text)}</p>")
                         }
                     } else if (mode != ForumMode.TEXT) {
-                        require(++images <= 1000) { "超过 1000 张图片上限" }
+                        require(++images <= 5000) { "超过 5000 张图片上限" }
                         progress("第 $page 页 · 正在下载第 $images 张图片")
-                        val data = fetch(part.image, url, true)
+                        val cached = cache?.image(part.image)
+                        val data = cached ?: fetch(part.image, url, true)
+                        imageBytes += data.size
+                        require(imageBytes <= 400L * 1024 * 1024) { "图片总大小超过 400 MB，可使用纯文字模式" }
                         val ext = when {
                             data.size > 3 && data[0] == (-1).toByte() && data[1] == (-40).toByte() -> "jpeg"
                             data.size > 8 && String(data, 1, 3) == "PNG" -> "png"
                             data.size > 6 && String(data, 0, 3) == "GIF" -> "gif"
-                            else -> error("第 $images 张图片无权限或不支持，仅支持 JPEG、PNG、GIF")
+                            data.size >= 12 && String(data, 0, 4) == "RIFF" && String(data, 8, 4) == "WEBP" -> "webp"
+                            else -> error("第 $images 张图片无权限或格式不支持")
                         }
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
                         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "第 $images 张图片无法解码" }
+                        if (cached == null) cache?.saveImage(part.image, data)
                         val id = "img$images"
                         val cover = if (images == 1) " properties=\"cover-image\"" else ""
                         zip.entry("$id.$ext", data)
@@ -119,9 +140,8 @@ internal suspend fun buildForumBook(
                     chapter(body.toString(), heading ?: "第 ${chapters + 1} 节")
                 }
             }
-            require(seen.size > before) { "论坛分页重复，已停止导入" }
-            if (!parsed.next) break
-            require(page < 50) { "超过 50 页上限，请选择较短的主题" }
+            if (!parsed.next && page >= (total ?: 0)) break
+            require(page < MAX_THREAD_PAGES) { "超过 $MAX_THREAD_PAGES 页上限" }
         }
         require(chapters > 0) { "没有可导入的内容，请检查权限、楼主筛选和导入模式" }
         progress("正在生成 EPUB · $chapters 节 · $images 张图")

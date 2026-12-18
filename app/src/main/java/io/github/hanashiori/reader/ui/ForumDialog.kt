@@ -25,6 +25,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
     var link by remember { mutableStateOf("") }
     var browser by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<WebView?>(null) }
+    var resume by remember { mutableStateOf(true) }
     var onlyAuthor by remember { mutableStateOf(true) }
     var mode by remember { mutableStateOf(ForumMode.MIXED) }
     var message by remember { mutableStateOf("") }
@@ -68,11 +69,15 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                         Checkbox(onlyAuthor, { onlyAuthor = it })
                         Text("只收楼主发言")
                     }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(resume, { resume = it })
+                        Text("续传上次未完成的帖子")
+                    }
                     Text(when (mode) {
                         ForumMode.COMIC -> "只收图片，一图一页。"
                         ForumMode.MIXED -> "保留文字和站内插图，按楼层分章。"
                         ForumMode.TEXT -> "仅收文字，忽略全部图片。"
-                    } + " 从第一页开始，最多 50 页。请仅保存获准离线阅读的内容。")
+                    } + " 最多 $MAX_THREAD_PAGES 页。断点临时保留 24 小时，请保持应用在前台。仅保存获准离线阅读的内容。")
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -85,25 +90,28 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                 message = "正在连接论坛"
                 job = scope.launch {
                     var temp: File? = null
+                    var checkpoint: ThreadCache? = null
                     try {
                         val cookies = CookieManager.getInstance()
                         val browserView = selected
                         val title = withContext(Dispatchers.IO) {
                             val file = File.createTempFile("thread-", ".epub", context.cacheDir)
                             temp = file
+                            checkpoint = ThreadCache(context.cacheDir, id, cookies.getCookie(FORUM), !resume)
                             val client = ForumClient(cookies::getCookie) { ensureActive() }
                             val pageReader = browserView?.let { BrowserPages(it, client) }
                             buildForumBook(file, id, mode, onlyAuthor, { status ->
                                 launch(Dispatchers.Main) { message = status }
-                            }, pageReader?.let { it::read }, client::fetch)
+                            }, pageReader?.let { it::read }, checkpoint, client::fetch)
                         }
                         committing = true
                         message = "正在加入书架"
                         val book = vm.addForumBook(temp!!, title)
+                        withContext(Dispatchers.IO) { checkpoint?.clear() }
                         close()
                         open(book)
                     } catch (e: CancellationException) {
-                        message = "已取消"
+                        message = "已暂停，下次可勾选续传。"
                     } catch (e: java.io.IOException) {
                         message = "网络或文件读写失败，请检查连接及剩余空间后重试。"
                     } catch (e: Exception) {
@@ -122,7 +130,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                     message = "正在取消…"
                     job?.cancel()
                 }
-            }) { Text(if (job == null) "关闭" else "取消导入") }
+            }) { Text(if (job == null) "关闭" else "暂停导入") }
         },
     )
 }

@@ -26,9 +26,12 @@ internal fun threadId(raw: String): String? {
     return args.firstOrNull { it.matches(Regex("tid=[0-9]+")) }?.substringAfter('=')
 }
 
+@kotlinx.serialization.Serializable
 internal data class ForumPart(val text: String = "", val image: String = "")
+@kotlinx.serialization.Serializable
 internal data class Post(val id: String, val uid: String, val name: String, val parts: List<ForumPart>, val timestamp: String?)
-internal data class ThreadPage(val title: String, val posts: List<Post>, val next: Boolean)
+@kotlinx.serialization.Serializable
+internal data class ThreadPage(val title: String, val posts: List<Post>, val next: Boolean, val lastPage: Int? = null)
 
 internal fun parseThread(html: String, url: String): ThreadPage {
     val doc = Jsoup.parse(html, url)
@@ -82,14 +85,22 @@ internal fun parseThread(html: String, url: String): ThreadPage {
         Post(body.id(), uid.orEmpty(), author?.text().orEmpty(), parts, timestamp)
     }
     require(posts.isNotEmpty()) { "没有可读楼层，请检查登录状态和阅读权限" }
-    return ThreadPage(title, posts, doc.selectFirst(".pg a.nxt") != null)
+    val current = Regex("""thread-\d+-(\d+)-""").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+    val last = doc.select(".pg label span[title], .pg label span").mapNotNull {
+        Regex("""\d+""").find(it.attr("title").ifBlank { it.text() })?.value?.toIntOrNull()
+    }.maxOrNull()
+    val later = doc.select(".pg a").any { a ->
+        val link = a.absUrl("href")
+        threadId(link) == threadId(url) && a.text().trim().toIntOrNull()?.let { it > current } == true
+    }
+    return ThreadPage(title, posts, doc.selectFirst(".pg a.nxt") != null || later || (last ?: 0) > current, last)
 }
 
 internal class ForumClient(private val cookie: (String) -> String?, private val checkActive: () -> Unit) {
     fun countPage(bytes: Int) {
         require(bytes <= 5 * 1024 * 1024) { "单页内容超过 5 MB" }
         total += bytes
-        require(total <= 400L * 1024 * 1024) { "超过单次 400 MB 上限" }
+        require(total <= 1024L * 1024 * 1024) { "超过单次网络传输 1 GiB 上限" }
     }
     private var total = 0L
     private var previous = 0L
@@ -104,8 +115,8 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
             }
         }
         checkActive()
-        val wait = previous + 500 - System.currentTimeMillis()
-        if (wait in 1..500) Thread.sleep(wait)
+        val wait = previous + 1000 - System.currentTimeMillis()
+        if (wait in 1..1000) Thread.sleep(wait)
         previous = System.currentTimeMillis()
         val conn = URL(url).openConnection() as HttpsURLConnection
         try {
@@ -135,8 +146,8 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
                     val count = input.read(buf)
                     if (count < 0) break
                     total += count
-                    require(total <= 400L * 1024 * 1024 && out.size() + count <= limit * 1024 * 1024) {
-                        "超过单次 400 MB 或单个资源 $limit MB 上限"
+                    require(total <= 1024L * 1024 * 1024 && out.size() + count <= limit * 1024 * 1024) {
+                        "超过单次网络传输 1 GiB 或单个资源 $limit MB 上限"
                     }
                     out.write(buf, 0, count)
                 }

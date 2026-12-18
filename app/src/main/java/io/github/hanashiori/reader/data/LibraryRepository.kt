@@ -125,10 +125,12 @@ class LibraryRepository(private val context: Context) {
             .replace(Regex("[\u0000-\u001f]"), "_")
             .trim()
             .ifBlank { "book.epub" }
-        if (cleaned.length <= 180) return cleaned
+        if (cleaned.length <= 180 && cleaned.toByteArray().size <= 240) return cleaned
         val dot = cleaned.lastIndexOf('.')
         val extension = if (dot > 0) cleaned.substring(dot).take(12) else ""
-        return cleaned.take(180 - extension.length).trimEnd() + extension
+        var stem = cleaned.removeSuffix(extension).take(180 - extension.length)
+        while ((stem + extension).toByteArray().size > 240) stem = stem.dropLast(1)
+        return stem.trimEnd().trimEnd { it.isHighSurrogate() } + extension
     }
 
     fun relative(file: File): String = file.relativeTo(root).invariantSeparatorsPath

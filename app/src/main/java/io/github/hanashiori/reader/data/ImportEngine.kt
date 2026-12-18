@@ -41,8 +41,8 @@ class ImportEngine(
         allowSeries: Boolean = true,
     ): ImportReport = withContext(Dispatchers.IO) {
         val sources = uris.mapNotNull { uri ->
-            val rawName = displayName(ctx.contentResolver, uri) ?: return@mapNotNull null
-            val format = formatForName(rawName) ?: formatForMime(ctx.contentResolver.getType(uri))
+            val rawName = displayName(ctx.contentResolver, uri)?.trim().orEmpty().ifBlank { "导入书籍" }
+            val format = formatForName(rawName) ?: formatForMime(runCatching { ctx.contentResolver.getType(uri) }.getOrNull())
                 ?: return@mapNotNull SourceItem(uri, rawName)
             val name = if (formatForName(rawName) != null) rawName else when (format) {
                 BookFormat.EPUB -> "$rawName.epub"
@@ -95,12 +95,8 @@ class ImportEngine(
         var existingId: String? = null
         var linkedExisting = 0
 
-        sources.forEach { source ->
-            val format = formatForName(source.name)
-            if (format == null) {
-                issues += ImportIssue(source.name, "只支持 EPUB、PDF、DOCX、TXT")
-                return@forEach
-            }
+        sources.forEach { original ->
+            var source = original
             val temp = repo.newIncomingFile()
             val sha = try {
                 copyAndHash(context.contentResolver, source.uri, temp)
@@ -112,6 +108,19 @@ class ImportEngine(
             if (sha == null) {
                 temp.delete()
                 issues += ImportIssue(source.name, "文件为空或无法打开")
+                return@forEach
+            }
+            // A share provider can omit DISPLAY_NAME or report an EPUB as ZIP.
+            // Inspect the private staging file without reopening a one-shot URI.
+            if (formatForName(source.name) == null && runCatching {
+                    java.util.zip.ZipFile(temp).use { it.getEntry("META-INF/container.xml") != null }
+                }.getOrDefault(false)) {
+                source = source.copy(name = source.name + ".epub")
+            }
+            val format = formatForName(source.name)
+            if (format == null) {
+                temp.delete()
+                issues += ImportIssue(source.name, "只支持 EPUB、PDF、DOCX、TXT")
                 return@forEach
             }
             val reference = source.uri.takeIf { it.scheme == "content" && BookFiles.retain(context, it) }?.toString()

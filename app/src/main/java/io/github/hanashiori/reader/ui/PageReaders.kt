@@ -115,9 +115,7 @@ fun FixedReaderContent(
         val file = pages.getOrNull(visiblePage + offset)?.simpleImage ?: continue
         key(visiblePage + offset) {
             DisposableEffect(file, display.widthPixels, display.heightPixels) {
-                val request = imageLoader.enqueue(coil.request.ImageRequest.Builder(context).data(file)
-                    .size(display.widthPixels, display.heightPixels)
-                    .scale(coil.size.Scale.FIT).crossfade(false).build())
+                val request = imageLoader.enqueue(pageRequest(context, file, display.widthPixels, display.heightPixels))
                 onDispose { request.dispose() }
             }
         }
@@ -160,7 +158,7 @@ fun FixedReaderContent(
             }
             Box(Modifier.fillMaxSize().then(taps)) {
                 FixedPageView(
-                    page = pages[index], contentDir = contentDir, fit = fit, fillPage = true,
+                    page = pages[index], contentDir = contentDir,
                     onTap = { centerTap() },
                     onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { pager.scrollToPage(target) } },
                 )
@@ -230,8 +228,6 @@ fun FixedReaderContent(
                 FixedPageView(
                     page = pages[index],
                     contentDir = contentDir,
-                    fit = fit,
-                    fillPage = true,
                     onTap = onCenterTap,
                     onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { curl.snapTo(target) } },
                 )
@@ -264,8 +260,6 @@ fun FixedReaderContent(
                     FixedPageView(
                         page = page,
                         contentDir = contentDir,
-                        fit = FixedFit.WIDTH,
-                        fillPage = false,
                         onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { listState.animateScrollToItem(target) } },
                     )
                 }
@@ -274,58 +268,46 @@ fun FixedReaderContent(
     }
 }
 
+// Use the same size and cache identity for prefetch and display. A different
+// viewport constraint otherwise starts a second decode while turning the page.
+private fun pageRequest(context: android.content.Context, file: File, width: Int, height: Int) =
+    coil.request.ImageRequest.Builder(context).data(file)
+        .size(width, height).scale(coil.size.Scale.FIT)
+        .precision(coil.size.Precision.EXACT).crossfade(false).build()
+
 @Composable
 private fun FixedPageView(
     page: FixedPage,
     contentDir: File,
-    fit: FixedFit,
-    fillPage: Boolean,
     onNavigate: (String) -> Unit,
     onTap: (() -> Unit)? = null,
 ) {
     val file = page.simpleImage
     val zoom = remember(page.path) { ZoomState() }
     if (file != null) {
-        if (fillPage) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black).clipToBounds(),
-                contentAlignment = Alignment.Center,
-            ) {
-                AsyncImage(
-                    model = file,
-                    contentDescription = page.label,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoom.scale
-                            scaleY = zoom.scale
-                            translationX = zoom.offset.x
-                            translationY = zoom.offset.y
-                        }
-                        .pinchZoom(zoom),
-                )
-            }
-        } else {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black).clipToBounds(),
-                contentAlignment = Alignment.Center,
-            ) {
-                AsyncImage(
-                    model = file,
-                    contentDescription = page.label,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoom.scale
-                            scaleY = zoom.scale
-                            translationX = zoom.offset.x
-                            translationY = zoom.offset.y
-                        }
-                        .pinchZoom(zoom),
-                )
-            }
+        val context = LocalContext.current
+        val display = context.resources.displayMetrics
+        val model = remember(file, display.widthPixels, display.heightPixels) {
+            pageRequest(context, file, display.widthPixels, display.heightPixels)
+        }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black).clipToBounds(),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = model,
+                contentDescription = page.label,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.offset.x
+                        translationY = zoom.offset.y
+                    }
+                    .pinchZoom(zoom),
+            )
         }
     } else {
         FixedWebPage(page, contentDir, onNavigate, onTap)

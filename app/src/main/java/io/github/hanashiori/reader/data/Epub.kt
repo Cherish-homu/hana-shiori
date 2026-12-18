@@ -92,7 +92,8 @@ object EpubParser {
         val pkg = parsePackage(contentDir)
         val coverBytes = findCover(pkg, contentDir)
         val title = pkg.title.ifBlank { fallbackTitle }
-        val pageCount = if (pkg.fixedLayout) pkg.spine.size else pkg.spine.size
+        val comic = forumComic(pkg, contentDir)
+        val pageCount = comic?.pages?.size ?: pkg.spine.size
         return EpubInspection(
             title = title,
             author = pkg.author,
@@ -100,7 +101,7 @@ object EpubParser {
             seriesIndex = pkg.seriesIndex,
             coverBytes = coverBytes,
             pageCount = pageCount,
-            fixedLayout = pkg.fixedLayout,
+            fixedLayout = pkg.fixedLayout || comic != null,
             rightToLeft = pkg.rightToLeft,
         )
     }
@@ -124,6 +125,7 @@ object EpubParser {
             }
             return EpubSource(pkg, contentDir, null, pages)
         }
+        forumComic(pkg, contentDir)?.let { return it }
         imageBookPages(pkg, contentDir)?.let { pages ->
             return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
         }

@@ -30,6 +30,27 @@ internal fun forumRegression(context: Context) = runBlocking {
         ("<span id=thread_subject>网页文字</span>" + post(pages, 9) + next).toByteArray()
     }) { _, _, _ -> error("网页纯文字模式不应重复发起 HTTP 请求") }
     check(pages == 2)
+    val cache = ThreadCache(dir, "699", null, true)
+    val longBook = File(dir, "long.epub")
+    val calls = mutableListOf<Int>()
+    suspend fun longThread(interrupt: Boolean) {
+        buildForumBook(longBook, "699", ForumMode.TEXT, true, {}, cache = cache) { url, _, _ ->
+            val index = url.substringAfter("thread-699-").substringBefore("-").toInt()
+            calls += index
+            if (interrupt && index == 211) throw java.io.IOException("offline")
+            val pager = """<div class="pg"><label><span title="共 600 页"> / 600 页</span></label></div>"""
+            ("<span id=thread_subject>长帖</span>" + post(index, 9) + pager).toByteArray()
+        }
+    }
+    check(runCatching { longThread(true) }.exceptionOrNull()?.message?.contains("211") == true)
+    calls.clear()
+    longThread(false)
+    check(calls == listOf(1) + (211..600))
+    ZipFile(longBook).use { zip ->
+        check(zip.getEntry("c600.xhtml") != null && zip.getEntry("c601.xhtml") == null)
+    }
+    check(EpubParser.open(longBook, File(dir, "long-out")).pkg.spine.size == 600)
+    cache.clear()
     ForumMode.entries.forEach { mode ->
         val book = File(dir, "$mode.epub")
         val title = buildForumBook(book, "42", mode, true, {}) { url, _, image ->

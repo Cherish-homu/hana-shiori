@@ -34,7 +34,7 @@ internal class BrowserPages(private val view: WebView, private val client: Forum
                                 if(!list)return msg?msg.parentNode.outerHTML:'';
                                 const body=list.cloneNode(true);
                                 body.querySelectorAll('script,style,form input,textarea,button,.pob,.po,.sign,.avatar').forEach(n=>n.remove());
-                                const next=document.querySelector('.pg a.nxt')?'<div class="pg"><a class="nxt"></a></div>':'';
+                                const next=document.querySelector('.pg')?.outerHTML || '';
                                 const html=body.outerHTML+next;
                                 return html.length>5242880?'TOO_LARGE':html;
                             })()""") { cont.resume(it) }
