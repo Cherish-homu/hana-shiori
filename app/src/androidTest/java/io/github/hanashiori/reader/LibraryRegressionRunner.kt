@@ -12,16 +12,19 @@ import org.jsoup.Jsoup
 /** Local corpus runner. No test books are packaged in either APK. */
 class LibraryRegressionRunner : Instrumentation() {
     private var forum = false
+    private var curl = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         forum = arguments?.getString("forum") == "true"
+        curl = arguments?.getString("curl") == "true"
         start()
     }
     override fun onStart() {
-        if (forum) {
-            val result = runCatching { forumRegression(targetContext) }
+        if (forum || curl) {
+            val result = runCatching { if (curl) curlRegression() else forumRegression(targetContext) }
             finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
-                putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: "Forum import passed")
+                val success = if (curl) "Page curl passed" else "Forum import passed"
+                putString("stream", result.exceptionOrNull()?.stackTraceToString() ?: success)
             })
             return
         }
