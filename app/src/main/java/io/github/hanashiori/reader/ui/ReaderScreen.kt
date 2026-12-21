@@ -24,17 +24,22 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -93,17 +98,19 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.hanashiori.reader.ReaderViewModel
 import io.github.hanashiori.reader.MainActivity
 import io.github.hanashiori.reader.data.Book
@@ -156,6 +163,9 @@ fun ReaderScreen(
     val scope = rememberCoroutineScope()
     val textHandle = remember(book.id) { TextReaderHandle() }
     val settings = vm.readerSettings
+    var textPagination by remember(book.id, settings.mode, settings.fontSize, settings.lineHeight, settings.font, settings.customFontFile) {
+        mutableStateOf<ReaderPagination?>(null)
+    }
 
     ImmersiveReading()
     BackHandler {
@@ -232,10 +242,14 @@ fun ReaderScreen(
                 position.page in 0 until totalPages -> position.page
                 else -> (position.fraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
             }
-            val background = when (doc) {
-                is LoadedDocument.Text -> Color(readerColors(settings.theme).first)
-                else -> Color.Black
-            }
+            val pagination = if (pageMode && totalPages > 0) {
+                ReaderPagination(position.page.coerceIn(0, totalPages - 1) + 1, totalPages)
+            } else textPagination
+            val progress = pagination?.progress ?: position.fraction
+            val palette = readerColors(settings.theme)
+            val background = if (pageMode) Color.Black else Color(palette.first)
+            val statusColor = (if (pageMode) Color.White else Color(palette.second)).copy(alpha = .74f)
+            val progressColor = if (pageMode) statusColor else Color(palette.third)
             val pageRightToLeft = when (doc) {
                 is LoadedDocument.Fixed -> book.readingRtl ?: doc.source.pkg.rightToLeft
                 is LoadedDocument.Text -> book.readingRtl ?: doc.rightToLeft
@@ -260,11 +274,12 @@ fun ReaderScreen(
             }
 
             BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
-                // Match the requested reading band on every horizontal page.
-                // Constrain both the WebView and curl layer, so columns reflow
-                // inside the band and link hit regions use the same viewport.
-                val topInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.08f else 16.dp
-                val bottomInset = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * 0.08f else 16.dp
+                // Keep the same viewport when the controls appear or disappear.
+                val cutout = WindowInsets.displayCutout.asPaddingValues()
+                val band = if (settings.mode == ReadingMode.HORIZONTAL) maxHeight * .08f else 30.dp
+                val statusHeight = with(LocalDensity.current) { 16.sp.toDp() } + 12.dp
+                val topInset = maxOf(band, cutout.calculateTopPadding() + statusHeight)
+                val bottomInset = maxOf(band, cutout.calculateBottomPadding() + statusHeight)
                 val readingViewport = Modifier.fillMaxSize().padding(top = topInset, bottom = bottomInset).clipToBounds()
                 Box(readingViewport) {
                 if (!pageMode) {
@@ -294,6 +309,7 @@ fun ReaderScreen(
                                 toolbarVisible = true
                             }
                         },
+                        onPagination = { textPagination = it },
                         onPosition = { position = it },
                     )
                 } else {
@@ -336,22 +352,22 @@ fun ReaderScreen(
                 }
 
                 }
-                if (pageMode && !toolbarVisible && totalPages > 0) {
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 12.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(Color.Black.copy(alpha = 0.52f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            "${(position.page + 1).coerceIn(1, totalPages)} / $totalPages",
-                            color = Color.White.copy(alpha = 0.9f),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
+                if (!toolbarVisible) {
+                    val sides = Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 22.dp)
+                    ReaderStatusHeader(
+                        color = statusColor,
+                        modifier = Modifier.align(Alignment.TopCenter).height(topInset)
+                            .padding(top = cutout.calculateTopPadding()).then(sides),
+                    )
+                    ReaderStatusFooter(
+                        pagination = pagination,
+                        fraction = progress,
+                        color = statusColor,
+                        accent = progressColor,
+                        modifier = Modifier.align(Alignment.BottomCenter).height(bottomInset)
+                            .padding(bottom = cutout.calculateBottomPadding()).then(sides),
+                    )
                 }
 
                 AnimatedVisibility(
@@ -397,7 +413,7 @@ fun ReaderScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
                     ReaderBottomBar(
-                        progressLabel = progressSummary(doc, position, totalPages),
+                        progressLabel = listOfNotNull(pagination?.label, progressLabel(progress)).joinToString(" · "),
                         onContents = { showToc = true },
                         onProgress = { showProgress = true },
                         onSettings = { showSettings = true },
@@ -436,13 +452,14 @@ fun ReaderScreen(
                     doc = doc,
                     position = position,
                     totalPages = totalPages,
+                    progress = progress,
                     onDismiss = { showProgress = false },
                     onJumpPage = { page ->
                         jumpRequest = page
                         showProgress = false
                     },
                     onJumpFraction = {
-                        textHandle.goPercent(it)
+                        textHandle.goReadingProgress(it)
                         showProgress = false
                     },
                 )
@@ -458,14 +475,6 @@ fun ReaderScreen(
                 )
             }
         }
-    }
-}
-
-private fun progressSummary(doc: LoadedDocument, position: ReadingPosition, totalPages: Int): String {
-    return when (doc) {
-        is LoadedDocument.Text ->
-            "${(position.fraction * 100).roundToInt()}%${position.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}"
-        else -> "${(position.page + 1).coerceAtMost(totalPages)} / $totalPages"
     }
 }
 
@@ -706,12 +715,13 @@ private fun ProgressSheet(
     doc: LoadedDocument,
     position: ReadingPosition,
     totalPages: Int,
+    progress: Float,
     onDismiss: () -> Unit,
     onJumpPage: (Int) -> Unit,
     onJumpFraction: (Float) -> Unit,
 ) {
     val textMode = doc is LoadedDocument.Text
-    var value by remember { mutableFloatStateOf(if (textMode) position.fraction else position.page.toFloat()) }
+    var value by remember { mutableFloatStateOf(if (textMode) progress else position.page.toFloat()) }
     var pageText by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Cream) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp)) {
@@ -720,7 +730,7 @@ private fun ProgressSheet(
 
             if (textMode) {
                 Text(
-                    "${(value * 100).roundToInt()}%${position.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
+                    "${progressLabel(value)}${position.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
                     color = InkMuted,
                     style = MaterialTheme.typography.bodyLarge,
                 )
@@ -831,7 +841,11 @@ private fun SettingsSheet(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(if (curlAvailable) "仿真卷页" else "滑动动画", color = Ink)
-                        Text(if (settings.pageCurl) "关闭后可快速连续翻页" else "已使用快速翻页",
+                        Text(when {
+                            !settings.pageCurl -> "已使用快速翻页"
+                            textMode -> "可连续滑动或轻点两侧翻页"
+                            else -> "关闭后可快速连续翻页"
+                        },
                             color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                     Switch(checked = settings.pageCurl, onCheckedChange = { onChange(settings.copy(pageCurl = it)) })
