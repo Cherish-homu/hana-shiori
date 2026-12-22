@@ -187,7 +187,7 @@ internal fun readerScript(): String = """
   function report(){
 
     scheduled=false;
-    if(windowMutation||modeChanging||snapshotting||navigating)return;
+    if(touch?.dragging||windowMutation||modeChanging||snapshotting||navigating)return;
     last=metrics();
     try{const key=layoutKey();if(key!==reportedLayout){HanaPos.layout(key);reportedLayout=key;}}catch(e){}
     try { HanaPos.update(last.percent,last.chapter,chapterLabel(last.chapter),last.page,last.pages,last.spineFraction||0); } catch(e){}
@@ -239,21 +239,45 @@ internal fun readerScript(): String = """
       }
     });return JSON.stringify(result);
   }
-  // Keep links and text selection in the live document. A horizontal swipe
-  // commits one column without capturing the WebView or animating scrollLeft.
+  // Preview one column without publishing an intermediate reading position.
   let touch=null;
+  function cancelDrag(){
+    const s=touch;touch=null;
+    if(s?.dragging)window.Hana.goGlobalPage(s.page);
+  }
   document.addEventListener('touchstart',e=>{
-    touch=window.Hana?.direct && e.touches.length===1 ? e.touches[0] : null;
+    cancelDrag();
+    if(!window.Hana?.direct||e.touches.length!==1||window.getSelection()?.isCollapsed===false)return;
+    const t=e.touches[0],width=Math.max(1,innerWidth);
+    touch={x:t.clientX,y:t.clientY,time:e.timeStamp,width,
+      page:Math.round(document.body.scrollLeft/width),sign:window.Hana.rtl?-1:1,dragging:false};
   },{passive:true});
-  document.addEventListener('touchcancel',()=>{touch=null;});
-  document.addEventListener('touchend',e=>{
-    const start=touch;touch=null;
-    if(!start||!window.Hana.direct||e.touches.length||!e.changedTouches.length||window.getSelection()?.isCollapsed===false)return;
-    const dx=e.changedTouches[0].clientX-start.clientX,dy=e.changedTouches[0].clientY-start.clientY;
-    if(Math.abs(dx)<Math.max(24,innerWidth*.065)||Math.abs(dx)<Math.abs(dy)*1.2)return;
+  function trackDrag(e,t,finish){
+    const s=touch;
+    if(!s)return;
+    if(!t||!window.Hana.direct||innerWidth!==s.width||window.getSelection()?.isCollapsed===false){
+      cancelDrag();return;
+    }
+    const dx=t.clientX-s.x,dy=t.clientY-s.y,elapsed=e.timeStamp-s.time;
+    if(!s.dragging){
+      if(Math.hypot(dx,dy)<8){if(finish)touch=null;return;}
+      if(elapsed>=500||Math.abs(dx)<Math.abs(dy)*1.15){touch=null;return;}
+      s.dragging=true;
+    }
     if(e.cancelable)e.preventDefault();
-    window.Hana.turnPage((dx<0?1:-1)*(window.Hana.rtl?-1:1));
-  },{passive:false});
+    const offset=-dx*s.sign;
+    if(!finish){
+      document.body.scrollLeft=s.page*s.width+Math.max(-s.width,Math.min(s.width,offset));
+      return;
+    }
+    touch=null;
+    const threshold=elapsed<=180?12:Math.min(36,Math.max(20,s.width*.065));
+    const turn=Math.abs(dx)>=threshold&&Math.abs(dx)>=Math.abs(dy)*1.15;
+    window.Hana.goGlobalPage(s.page+(turn?Math.sign(offset):0));
+  }
+  document.addEventListener('touchmove',e=>trackDrag(e,e.touches.length===1?e.touches[0]:null,false),{passive:false});
+  document.addEventListener('touchcancel',cancelDrag);
+  document.addEventListener('touchend',e=>trackDrag(e,e.touches.length?null:e.changedTouches[0],true),{passive:false});
   document.addEventListener('click',event=>{
     const a=event.target.closest?.('a[href]');if(!a){if(window.Hana.direct||document.body.classList.contains('vertical')){try{HanaPos.tap(event.clientX/innerWidth,event.clientY/innerHeight);}catch(e){}}return;}event.preventDefault();
     if(a.dataset.hanaNote){try{HanaPos.note(a.dataset.hanaNote);}catch(e){}return;}
@@ -263,6 +287,7 @@ internal fun readerScript(): String = """
   });
   window.Hana={
     setMode:function(mode){
+      cancelDrag();
       const saved=virtualized?{spine:last.chapter,fraction:last.spineFraction||0}:{percent:last.percent||0};
       modeChanging=true;
       const horizontal=mode==='horizontal';
@@ -447,6 +472,7 @@ internal fun readerScript(): String = """
       });
     },
     turnPage:function(delta){
+      cancelDrag();
       const body=document.body;
       if(body.classList.contains('horizontal')){
         const width=window.innerWidth;
@@ -478,6 +504,7 @@ internal fun readerScript(): String = """
     if(!document.body.classList.contains('horizontal'))return;
     clearTimeout(snapTimer);
     snapTimer=setTimeout(function(){
+      if(touch?.dragging)return;
       const b=document.body,w=window.innerWidth;
       const target=Math.round(b.scrollLeft/w)*w;
       if(Math.abs(b.scrollLeft-target)>1)b.scrollTo({left:target,top:0,behavior:'smooth'});

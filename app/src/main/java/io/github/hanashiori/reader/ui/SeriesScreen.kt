@@ -40,7 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.hanashiori.reader.ReaderViewModel
 import io.github.hanashiori.reader.data.Book
-import io.github.hanashiori.reader.data.naturalBookOrder
+import io.github.hanashiori.reader.data.NaturalOrder
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,7 +55,7 @@ fun SeriesScreen(
 ) {
     val series = vm.series.firstOrNull { it.id == seriesId }
     val volumes = remember(vm.books, seriesId) {
-        vm.books.filter { it.seriesId == seriesId }.sortedWith(::naturalBookOrder)
+        vm.books.filter { it.seriesId == seriesId }.sortedWith(NaturalOrder().byBook)
     }
     var selectedBook by remember { mutableStateOf<Book?>(null) }
     val progress = volumes.map { it.fraction }.average().toFloat().takeIf { volumes.isNotEmpty() } ?: 0f

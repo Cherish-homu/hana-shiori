@@ -54,13 +54,8 @@ class LibraryRepository(private val context: Context) {
 
     private fun persist(snapshot: LibrarySnapshot) {
         synchronized(lock) {
-            val temp = File(root, "library.json.tmp")
-            temp.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
-            if (index.exists() && !index.delete()) {
-                index.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
-            } else {
-                temp.renameTo(index)
-            }
+            val bytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
+            writeLibraryIndex(index) { it.write(bytes) }
         }
     }
 

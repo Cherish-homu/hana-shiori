@@ -38,8 +38,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hanashiori.reader.ReaderViewModel
 import io.github.hanashiori.reader.data.Book
 import io.github.hanashiori.reader.data.Series
-import io.github.hanashiori.reader.data.naturalBookOrder
-import io.github.hanashiori.reader.data.naturalCompare
+import io.github.hanashiori.reader.data.NaturalOrder
 import kotlin.math.roundToInt
 
 private data class SeriesGroup(val series: Series, val volumes: List<Book>, val progress: Float)
@@ -69,11 +68,12 @@ fun LibraryScreen(
     fun clearSearch() { searching = false; query = "" }
     BackHandler(searching) { clearSearch() }
     val groups = remember(books, series) {
+        val order = NaturalOrder()
         val volumes = books.groupBy { it.seriesId }
         series.mapNotNull { group ->
-            val sorted = volumes[group.id]?.sortedWith(::naturalBookOrder) ?: return@mapNotNull null
+            val sorted = volumes[group.id]?.sortedWith(order.byBook) ?: return@mapNotNull null
             SeriesGroup(group, sorted, sorted.map { it.fraction }.average().toFloat())
-        }.sortedWith { a, b -> naturalCompare(a.series.name, b.series.name) }
+        }.sortedWith { a, b -> order.compare(a.series.name, b.series.name) }
     }
     val recent = remember(books) { books.filter { it.lastOpenedAt > 0 }.sortedByDescending { it.lastOpenedAt } }
     val results = remember(books, groups, tab, query) {
@@ -86,7 +86,7 @@ fun LibraryScreen(
             }.sortedByDescending { it.lastOpenedAt }
             tab == 1 -> recent
             tab == 2 -> emptyList()
-            else -> books.filter { it.seriesId !in ids }.sortedWith { a, b -> naturalCompare(a.title, b.title) }
+            else -> books.filter { it.seriesId !in ids }.sortedWith(compareBy(NaturalOrder()) { it.title })
         }
     }
     val grid = androidx.compose.runtime.key(tab, query, list) { rememberLazyGridState() }

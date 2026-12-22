@@ -35,3 +35,14 @@ TXT 样书由 `tooling/make_txt_samples.py` 生成，覆盖 UTF-8、UTF-8 BOM、
 为验收通过的提交创建版本标签，在 GitHub Releases 上传 APK、源码包和 SHA256SUMS.txt。源码包与标签对应；通过系统分享验证授权时，可先检查分享面板，微信/QQ 客户端和真机上的实际发送需单独实测。
 
 音量键翻页默认关闭；测试开启/关闭、跨进程保持、上下翻页、长按只一次，以及退出阅读/显示面板后系统音量恢复。图片滚动需检查占位与原图尺寸一致、往返时没有近处资源反复替换。
+
+### 横向翻页回归
+
+运行 `./gradlew :app:testDebugUnitTest` 检查快速翻页阈值、密度换算和书架排序。安装 Chrome 和 Node.js 后，可用下列命令在模拟触屏的 Chrome 中测试正文脚本。测试使用合成的十栏正文，不读取本地书籍。
+
+```sh
+npm install --prefix work/gesture-test --no-save playwright-core
+NODE_PATH="$PWD/work/gesture-test/node_modules" node tooling/check_horizontal.cjs
+```
+
+真机还需检查长按选字、跨章、漫画缩放、PDF 边缘点击和仿真卷页。

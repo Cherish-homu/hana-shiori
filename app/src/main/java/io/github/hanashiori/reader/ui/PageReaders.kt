@@ -148,9 +148,9 @@ fun FixedReaderContent(
             val taps = if (!pageCurl || pages[index].simpleImage == null) Modifier else Modifier.pointerInput(pager, rightToLeft) {
                 detectTapGestures { point ->
                     val x = point.x / size.width.coerceAtLeast(1)
-                    if (x in 0.28f..0.72f) centerTap()
+                    if (x in LEFT_EDGE..RIGHT_EDGE) centerTap()
                     else scope.launch {
-                        val delta = if ((x > .72f) != rightToLeft) 1 else -1
+                        val delta = if ((x > RIGHT_EDGE) != rightToLeft) 1 else -1
                         val target = pager.currentPage + delta
                         if (target in pages.indices) pager.scrollToPage(target)
                     }
@@ -176,14 +176,14 @@ fun FixedReaderContent(
                 start = Rect(0.5f, 0f, 1f, 1f),
                 end = Rect(0f, 0f, 0.5f, 1f),
             )
-            val leftTap = PageCurlConfig.TargetTapInteraction.Config(Rect(0f, 0f, 0.28f, 1f))
-            val rightTap = PageCurlConfig.TargetTapInteraction.Config(Rect(0.72f, 0f, 1f, 1f))
+            val leftTap = PageCurlConfig.TargetTapInteraction.Config(Rect(0f, 0f, LEFT_EDGE, 1f))
+            val rightTap = PageCurlConfig.TargetTapInteraction.Config(Rect(RIGHT_EDGE, 0f, 1f, 1f))
             val curlConfig = rememberPageCurlConfig(
                 backPageColor = Color.White,
                 shadowAlpha = 0.34f,
                 tapCustomEnabled = true,
                 onCustomTap = { size, point ->
-                    if (point.x / size.width.coerceAtLeast(1) in 0.28f..0.72f) {
+                    if (point.x / size.width.coerceAtLeast(1) in LEFT_EDGE..RIGHT_EDGE) {
                         onCenterTap()
                         true
                     } else {
@@ -316,9 +316,9 @@ private fun FixedPageView(
 
 // Wait for the zoom handler to consume multi-touch and pan gestures.
 // Commit once on release so a flick never redraws two full-size pages per frame.
-private fun Modifier.quickSwipe(pager: PagerState, rtl: Boolean, enabled: Boolean, center: (() -> Unit)? = null): Modifier {
+private fun Modifier.quickSwipe(pager: PagerState, rtl: Boolean, enabled: Boolean, tapsOnly: Boolean = false, center: () -> Unit): Modifier {
     if (!enabled) return this
-    return pointerInput(pager, rtl) {
+    return pointerInput(pager, rtl, tapsOnly) {
         kotlinx.coroutines.coroutineScope {
             awaitEachGesture {
                 val first = awaitFirstDown(requireUnconsumed = false)
@@ -331,14 +331,15 @@ private fun Modifier.quickSwipe(pager: PagerState, rtl: Boolean, enabled: Boolea
                     if ((change.position - first.position).getDistance() > viewConfiguration.touchSlop) moved = true
                     if (!change.pressed && !ignore) {
                         val delta = change.position - first.position
-                        val distance = kotlin.math.abs(delta.x)
+                        val elapsed = change.uptimeMillis - first.uptimeMillis
+                        val swipe = swipeStep(delta.x, delta.y, size.width.toFloat(), density, elapsed)
                         val x = first.position.x / size.width.coerceAtLeast(1)
                         val step = when {
-                            distance >= maxOf(viewConfiguration.touchSlop * 2, size.width * .065f) &&
-                                distance > kotlin.math.abs(delta.y) * 1.2f -> if (delta.x < 0) 1 else -1
-                            moved || center == null -> 0
-                            x < .28f -> -1
-                            x > .72f -> 1
+                            !tapsOnly && swipe != 0 -> swipe
+                            elapsed >= viewConfiguration.longPressTimeoutMillis -> 0
+                            moved -> 0
+                            x < LEFT_EDGE -> -1
+                            x > RIGHT_EDGE -> 1
                             else -> { center(); 0 }
                         } * (if (rtl) -1 else 1)
                         if (step != 0) {
@@ -462,6 +463,7 @@ fun PdfReaderContent(
     pdf: PdfBook,
     mode: ReadingMode,
     animated: Boolean,
+    onCenterTap: () -> Unit,
     initialPage: Int,
     jumpRequest: Int?,
     onJumpHandled: () -> Unit,
@@ -473,6 +475,7 @@ fun PdfReaderContent(
     val density = LocalDensity.current
     val widthPx = with(density) { configuration.screenWidthDp.dp.toPx() }.toInt().coerceIn(720, 1600)
     if (mode == ReadingMode.HORIZONTAL) {
+        val centerTap by rememberUpdatedState(onCenterTap)
         val pager = rememberPagerState(initialPage = start, pageCount = { pdf.pageCount })
         LaunchedEffect(pager) {
             snapshotFlow { pager.settledPage }.collect { index ->
@@ -487,7 +490,7 @@ fun PdfReaderContent(
         HorizontalPager(
             state = pager,
             userScrollEnabled = animated,
-            modifier = modifier.fillMaxSize().quickSwipe(pager, false, !animated),
+            modifier = modifier.fillMaxSize().quickSwipe(pager, false, true, tapsOnly = animated) { centerTap() },
             beyondViewportPageCount = 1,
             pageSpacing = 0.dp,
         ) { index ->

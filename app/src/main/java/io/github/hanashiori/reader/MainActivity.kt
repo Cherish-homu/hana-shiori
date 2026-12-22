@@ -74,20 +74,25 @@ class MainActivity : ComponentActivity() {
     internal var readerVolumeKeyHandler: ((Int) -> Unit)? = null
     private val consumedVolumeKeys = mutableSetOf<Int>()
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event.action == KeyEvent.ACTION_UP && consumedVolumeKeys.remove(event.keyCode)) return true
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.keyCode in consumedVolumeKeys) return true
-                val handler = readerVolumeKeyHandler
-                if (handler != null && event.repeatCount == 0 && !event.isCanceled) {
-                    consumedVolumeKeys += event.keyCode
-                    handler(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
-                    return true
-                }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (keyCode in consumedVolumeKeys) return true
+            val handler = readerVolumeKeyHandler
+            if (handler != null && event.repeatCount == 0 && !event.isCanceled) {
+                consumedVolumeKeys += keyCode
+                handler(if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
+                return true
             }
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        consumedVolumeKeys.remove(keyCode) || super.onKeyUp(keyCode, event)
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) consumedVolumeKeys.clear()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

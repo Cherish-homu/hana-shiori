@@ -283,11 +283,11 @@ fun ReaderScreen(
                             if (toolbarVisible) {
                                 toolbarVisible = false
                             } else if (settings.mode == ReadingMode.HORIZONTAL &&
-                                (if (pageRightToLeft) x > 0.72f else x < 0.28f)
+                                (if (pageRightToLeft) x > RIGHT_EDGE else x < LEFT_EDGE)
                             ) {
                                 textHandle.prevPage()
                             } else if (settings.mode == ReadingMode.HORIZONTAL &&
-                                (if (pageRightToLeft) x < 0.28f else x > 0.72f)
+                                (if (pageRightToLeft) x < LEFT_EDGE else x > RIGHT_EDGE)
                             ) {
                                 textHandle.nextPage()
                             } else {
@@ -328,7 +328,10 @@ fun ReaderScreen(
                                 jumpRequest = jumpRequest,
                                 onJumpHandled = { jumpRequest = null },
                                 onPosition = { position = it },
-                                modifier = Modifier.fillMaxSize().then(tapModifier),
+                                onCenterTap = { toolbarVisible = !toolbarVisible },
+                                modifier = Modifier.fillMaxSize().then(
+                                    if (settings.mode == ReadingMode.VERTICAL) tapModifier else Modifier,
+                                ),
                             )
                         }
                         else -> Unit

@@ -550,10 +550,10 @@ fun TextReaderView(
     if (useCurl) {
         key(rightToLeft) {
         val leftTap = PageCurlConfig.TargetTapInteraction.Config(
-            androidx.compose.ui.geometry.Rect(0f, 0f, 0.28f, 1f),
+            androidx.compose.ui.geometry.Rect(0f, 0f, LEFT_EDGE, 1f),
         )
         val rightTap = PageCurlConfig.TargetTapInteraction.Config(
-            androidx.compose.ui.geometry.Rect(0.72f, 0f, 1f, 1f),
+            androidx.compose.ui.geometry.Rect(RIGHT_EDGE, 0f, 1f, 1f),
         )
         val rtlForward = PageCurlConfig.StartEndDragInteraction.Config(
             start = androidx.compose.ui.geometry.Rect(0f, 0f, 0.5f, 1f),
