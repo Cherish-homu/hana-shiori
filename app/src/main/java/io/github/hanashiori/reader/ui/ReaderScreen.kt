@@ -339,6 +339,14 @@ fun ReaderScreen(
                 }
 
                 }
+                // Keep the reading band unchanged but allow thumb gestures in both margins.
+                if (settings.mode == ReadingMode.HORIZONTAL && !toolbarVisible) {
+                    val margins = Modifier.fillMaxWidth().pointerInput(book.id, pageRightToLeft) {
+                        pageGestures(pageRightToLeft, false, { toolbarVisible = true }) { volumeAction(it) }
+                    }
+                    Spacer(margins.align(Alignment.TopCenter).height(topInset))
+                    Spacer(margins.align(Alignment.BottomCenter).height(bottomInset))
+                }
                 if (pageMode && !toolbarVisible && totalPages > 0) {
                     Box(
                         Modifier

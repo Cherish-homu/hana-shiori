@@ -11,3 +11,9 @@ internal fun swipeStep(dx: Float, dy: Float, width: Float, density: Float, durat
     if (abs(dx) < threshold || abs(dx) < abs(dy) * 1.15f) return 0
     return if (dx < 0) 1 else -1
 }
+
+internal fun tapStep(x: Float): Int = when {
+    x < LEFT_EDGE -> -1
+    x > RIGHT_EDGE -> 1
+    else -> 0
+}

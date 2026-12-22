@@ -1,14 +1,23 @@
 package io.github.hanashiori.reader
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import io.github.hanashiori.reader.data.*
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import io.github.hanashiori.reader.ui.BrowserPages
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipFile
 
 internal fun forumRegression(context: Context) = runBlocking {
+    checkBrowser(context)
     check(threadId("${FORUM}forum.php?mod=viewthread&tid=42&page=3") == "42")
     check(threadId("${FORUM}thread-42-3-1.html") == "42")
     check(!forumUrl("https://bbs.yamibo.com@evil.invalid/thread-42-1-1.html"))
@@ -22,6 +31,27 @@ internal fun forumRegression(context: Context) = runBlocking {
         <table><tr><td id="postmessage_$id">正文$id<br/>下一行 &amp; 内容<div class="quote">引用</div>
         <img file="data/attachment/$id.png" src="static/image/blank.gif"/></td></tr></table></div>"""
     val dir = File(context.cacheDir, "forum-regression").apply { mkdirs() }
+    val partial = File(dir, "partial.epub")
+    var missing = 0
+    suspend fun broken(mode: ForumMode, text: String, offline: Boolean = false) =
+        buildForumBook(partial, "42", mode, false, {}, onMissingImage = { missing = it }) { _, _, image ->
+            if (image && offline) throw java.io.IOException("offline")
+            if (image) throw UnavailableImage("图片不可用")
+            """<h1 class="thread_tit">移动版</h1><div id="pid123"><div class="message">$text<img data-src="/data/attachment/1.png"></div></div>""".toByteArray()
+        }
+    broken(ForumMode.MIXED, "正文")
+    check(missing == 1)
+    ZipFile(partial).use { zip ->
+        val html = zip.getInputStream(zip.getEntry("c1.xhtml")).bufferedReader().use { it.readText() }
+        check("正文" in html && "插图未保存" in html)
+    }
+    val firstCopy = partial.readBytes()
+    kotlinx.coroutines.delay(1050)
+    broken(ForumMode.MIXED, "正文")
+    check(firstCopy.contentEquals(partial.readBytes()))
+    check(runCatching { broken(ForumMode.COMIC, "") }.isFailure)
+    check(runCatching { broken(ForumMode.MIXED, "") }.isFailure)
+    check(runCatching { broken(ForumMode.MIXED, "正文", true) }.exceptionOrNull() is java.io.IOException)
     var pages = 0
     buildForumBook(File(dir, "browser.epub"), "561217", ForumMode.TEXT, true, {}, { url ->
         pages++
@@ -77,5 +107,33 @@ internal fun forumRegression(context: Context) = runBlocking {
             val id = engine.importGenerated(book, title).bookId
             check(id != null && engine.importGenerated(book, title).bookId == id)
         }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private suspend fun checkBrowser(context: Context) = withContext(Dispatchers.Main) {
+    val url = "${FORUM}thread-42-1-1.html"
+    val web = WebView(context)
+    try {
+        val loaded = CompletableDeferred<Unit>()
+        web.settings.blockNetworkLoads = true
+        web.settings.javaScriptEnabled = true
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, page: String) { loaded.complete(Unit) }
+        }
+        val html = """<span id="thread_subject">独立标题</span><div id="postlist">
+          <div id="post_42"><div id="postmessage_42">正文<input value="SECRET"><div class="sign">签名</div></div></div>
+          </div><div class="pg"><a href="thread-42-2-1.html">2</a></div>"""
+        web.loadDataWithBaseURL(url, html, "text/html", "utf-8", url)
+        withTimeout(10000) {
+            loaded.await()
+            val reader = BrowserPages(web, ForumClient({ null }) {})
+            val raw = reader.read(url).decodeToString()
+            check("SECRET" !in raw && "签名" !in raw)
+            val page = parseThread(raw, url)
+            check(page.title == "独立标题" && page.next && page.posts.single().parts.single().text == "正文")
+        }
+    } finally {
+        web.destroy()
     }
 }

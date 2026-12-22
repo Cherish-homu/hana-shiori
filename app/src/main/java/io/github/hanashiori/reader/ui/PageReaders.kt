@@ -159,7 +159,14 @@ fun FixedReaderContent(
             Box(Modifier.fillMaxSize().then(taps)) {
                 FixedPageView(
                     page = pages[index], contentDir = contentDir,
-                    onTap = { centerTap() },
+                    onTap = { x ->
+                        val step = tapStep(x) * (if (rightToLeft) -1 else 1)
+                        val target = index + step
+                        if (step == 0) centerTap()
+                        else if (target in pages.indices && index == pager.currentPage) {
+                            scope.launch { pager.scrollToPage(target) }
+                        }
+                    },
                     onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { pager.scrollToPage(target) } },
                 )
             }
@@ -228,7 +235,7 @@ fun FixedReaderContent(
                 FixedPageView(
                     page = pages[index],
                     contentDir = contentDir,
-                    onTap = onCenterTap,
+                    onTap = { onCenterTap() },
                     onNavigate = { path -> val target = targetFor(path); if (target >= 0) scope.launch { curl.snapTo(target) } },
                 )
             }
@@ -280,7 +287,7 @@ private fun FixedPageView(
     page: FixedPage,
     contentDir: File,
     onNavigate: (String) -> Unit,
-    onTap: (() -> Unit)? = null,
+    onTap: ((Float) -> Unit)? = null,
 ) {
     val file = page.simpleImage
     val zoom = remember(page.path) { ZoomState() }
@@ -320,38 +327,39 @@ private fun Modifier.quickSwipe(pager: PagerState, rtl: Boolean, enabled: Boolea
     if (!enabled) return this
     return pointerInput(pager, rtl, tapsOnly) {
         kotlinx.coroutines.coroutineScope {
-            awaitEachGesture {
-                val first = awaitFirstDown(requireUnconsumed = false)
-                var ignore = false
-                var moved = false
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val change = event.changes.firstOrNull { it.id == first.id } ?: break
-                    if (event.changes.size > 1 || (change.pressed && change.isConsumed)) ignore = true
-                    if ((change.position - first.position).getDistance() > viewConfiguration.touchSlop) moved = true
-                    if (!change.pressed && !ignore) {
-                        val delta = change.position - first.position
-                        val elapsed = change.uptimeMillis - first.uptimeMillis
-                        val swipe = swipeStep(delta.x, delta.y, size.width.toFloat(), density, elapsed)
-                        val x = first.position.x / size.width.coerceAtLeast(1)
-                        val step = when {
-                            !tapsOnly && swipe != 0 -> swipe
-                            elapsed >= viewConfiguration.longPressTimeoutMillis -> 0
-                            moved -> 0
-                            x < LEFT_EDGE -> -1
-                            x > RIGHT_EDGE -> 1
-                            else -> { center(); 0 }
-                        } * (if (rtl) -1 else 1)
-                        if (step != 0) {
-                            launch {
-                                val target = pager.currentPage + step
-                                if (target in 0 until pager.pageCount) pager.scrollToPage(target)
-                            }
-                        }
-                    }
-                } while (change.pressed)
+            pageGestures(rtl, tapsOnly, center) { step ->
+                launch {
+                    val target = pager.currentPage + step
+                    if (target in 0 until pager.pageCount) pager.scrollToPage(target)
+                }
             }
         }
+    }
+}
+
+internal suspend fun androidx.compose.ui.input.pointer.PointerInputScope.pageGestures(
+    rtl: Boolean, tapsOnly: Boolean, center: () -> Unit, onStep: (Int) -> Unit,
+) {
+    awaitEachGesture {
+        val first = awaitFirstDown(requireUnconsumed = false)
+        var moved = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.singleOrNull() ?: break
+            if (change.id != first.id || (change.pressed && change.isConsumed)) break
+            val delta = change.position - first.position
+            if (delta.getDistance() > viewConfiguration.touchSlop) moved = true
+            if (!change.pressed) {
+                val elapsed = change.uptimeMillis - first.uptimeMillis
+                val swipe = swipeStep(delta.x, delta.y, size.width.toFloat(), density, elapsed)
+                val step = when {
+                    !tapsOnly && swipe != 0 -> swipe
+                    moved || elapsed >= viewConfiguration.longPressTimeoutMillis -> 0
+                    else -> tapStep(first.position.x / size.width.coerceAtLeast(1)).also { if (it == 0) center() }
+                }
+                if (step != 0) onStep(if (rtl) -step else step)
+            }
+        } while (change.pressed)
     }
 }
 
@@ -398,8 +406,9 @@ private fun Modifier.pinchZoom(zoom: ZoomState): Modifier = pointerInput(zoom) {
 }
 
 @Composable
-private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String) -> Unit, onTap: (() -> Unit)?) {
+private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String) -> Unit, onTap: ((Float) -> Unit)?) {
     val context = LocalContext.current
+    val currentTap by rememberUpdatedState(onTap)
     val loader = remember(contentDir) {
         WebViewAssetLoader.Builder()
             .addPathHandler(BOOK_ASSET_PATH, WebViewAssetLoader.InternalStoragePathHandler(context, contentDir))
@@ -431,11 +440,22 @@ private fun FixedWebPage(page: FixedPage, contentDir: File, onNavigate: (String)
                     val width = context.resources.displayMetrics.widthPixels
                     setInitialScale((width * 100f / page.viewportWidth).roundToInt().coerceAtLeast(1))
                 }
-                onTap?.let { addJavascriptInterface(FixedPageTapBridge(this, it), "HanaFixedTap") }
+                onTap?.let { addJavascriptInterface(FixedPageTapBridge(this) { x -> currentTap?.invoke(x) }, "HanaFixedTap") }
                 webViewClient = object : WebViewClientCompat() {
                     override fun onPageFinished(view: WebView, url: String?) {
                         super.onPageFinished(view, url)
-                        if (onTap != null) view.evaluateJavascript("if(!window.hanaTapBound){window.hanaTapBound=true;document.addEventListener('click',e=>{if(!e.target.closest?.('a[href]'))HanaFixedTap.tap();});}", null)
+                        if (onTap != null) view.evaluateJavascript("""
+                            if (!window.hanaTapBound) {
+                                window.hanaTapBound = true;
+                                document.addEventListener('click', e => {
+                                    if (e.defaultPrevented || e.target.closest?.('a[href],button,input,select,textarea')) return;
+                                    if (window.getSelection()?.isCollapsed === false) return;
+                                    const v = window.visualViewport;
+                                    const x = v ? (e.clientX - v.offsetLeft) / v.width : e.clientX / innerWidth;
+                                    HanaFixedTap.tap(x);
+                                });
+                            }
+                        """.trimIndent(), null)
                     }
                     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                         loader.shouldInterceptRequest(request.url) ?: WebResourceResponse("text/plain", "UTF-8", null)
@@ -569,7 +589,7 @@ private fun PdfPageBitmap(
     }
 }
 
-private class FixedPageTapBridge(private val view: WebView, private val onTap: () -> Unit) {
+private class FixedPageTapBridge(private val view: WebView, private val onTap: (Float) -> Unit) {
     @android.webkit.JavascriptInterface
-    fun tap() { view.post { onTap() } }
+    fun tap(x: Float) { if (x in 0f..1f) view.post { onTap(x) } }
 }

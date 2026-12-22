@@ -35,6 +35,7 @@ internal suspend fun buildForumBook(
     progress: (String) -> Unit,
     browserPage: (suspend (String) -> ByteArray)? = null,
     cache: ThreadCache? = null,
+    onMissingImage: ((Int) -> Unit)? = null,
     fetch: (String, String, Boolean) -> ByteArray,
 ): String {
     require(tid.matches(Regex("[0-9]+")))
@@ -49,6 +50,7 @@ internal suspend fun buildForumBook(
     val dateFormat = DateTimeFormatter.ofPattern("yyyy-M-d H:mm", java.util.Locale.ROOT)
     var latest: java.time.Instant? = null
     var chapters = 0
+    var missing = 0
     var images = 0
     var chars = 0
     ZipOutputStream(target.outputStream().buffered()).use { zip ->
@@ -75,7 +77,7 @@ internal suspend fun buildForumBook(
             val url = "${FORUM}thread-$tid-$page-1.html"
             val parsed = saved ?: try {
                 val html = browserPage?.invoke(url) ?: fetch(url, source, false)
-                parseThread(html.toString(Charsets.UTF_8), url)
+                parseThread(decodeForumPage(html), url)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -107,23 +109,34 @@ internal suspend fun buildForumBook(
                             body.append("<p>${xml(part.text)}</p>")
                         }
                     } else if (mode != ForumMode.TEXT) {
-                        require(++images <= 5000) { "超过 5000 张图片上限" }
-                        progress("第 $page 页 · 正在下载第 $images 张图片")
-                        val cached = cache?.image(part.image)
-                        val data = cached ?: fetch(part.image, url, true)
-                        imageBytes += data.size
-                        require(imageBytes <= 400L * 1024 * 1024) { "图片总大小超过 400 MB，可使用纯文字模式" }
-                        val ext = when {
-                            data.size > 3 && data[0] == (-1).toByte() && data[1] == (-40).toByte() -> "jpeg"
-                            data.size > 8 && String(data, 1, 3) == "PNG" -> "png"
-                            data.size > 6 && String(data, 0, 3) == "GIF" -> "gif"
-                            data.size >= 12 && String(data, 0, 4) == "RIFF" && String(data, 8, 4) == "WEBP" -> "webp"
-                            else -> error("第 $images 张图片无权限或格式不支持")
+                        require(images + missing < 5000) { "超过 5000 张图片上限" }
+                        progress("第 $page 页 · 正在下载第 ${images + missing + 1} 张图片")
+                        val (data, ext, bounds) = try {
+                            val cached = cache?.image(part.image)
+                            val data = cached ?: fetch(part.image, url, true)
+                            imageBytes += data.size
+                            require(imageBytes <= 400L * 1024 * 1024) { "图片总大小超过 400 MB，可使用纯文字模式" }
+                            val ext = when {
+                                data.size > 3 && data[0] == (-1).toByte() && data[1] == (-40).toByte() -> "jpeg"
+                                data.size > 8 && String(data, 1, 3) == "PNG" -> "png"
+                                data.size > 6 && String(data, 0, 3) == "GIF" -> "gif"
+                                data.size >= 12 && String(data, 0, 4) == "RIFF" && String(data, 8, 4) == "WEBP" -> "webp"
+                                else -> throw UnavailableImage("图片不可用或格式不支持")
+                            }
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw UnavailableImage("图片无法解码")
+                            if (cached == null) cache?.saveImage(part.image, data)
+                            Triple(data, ext, bounds)
+                        } catch (e: UnavailableImage) {
+                            if (mode != ForumMode.MIXED || onMissingImage == null) {
+                                error("第 $page 页，第 ${images + 1} 张图：${e.message}")
+                            }
+                            onMissingImage(++missing)
+                            body.append("<p>〔插图未保存：${xml(e.message.orEmpty())}〕</p>")
+                            continue
                         }
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-                        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "第 $images 张图片无法解码" }
-                        if (cached == null) cache?.saveImage(part.image, data)
+                        images++
                         val id = "img$images"
                         val cover = if (images == 1) " properties=\"cover-image\"" else ""
                         zip.entry("$id.$ext", data)
@@ -137,21 +150,24 @@ internal suspend fun buildForumBook(
                 }
                 if (body.isNotEmpty()) {
                     val heading = post.parts.firstOrNull { it.text.isNotBlank() }?.text?.take(36)
-                    chapter(body.toString(), heading ?: "第 ${chapters + 1} 节")
+                    val speaker = if (!onlyAuthor && post.name.isNotBlank()) "${post.name} · " else ""
+                    chapter(body.toString(), speaker + (heading ?: "第 ${chapters + 1} 节"))
                 }
             }
             if (!parsed.next && page >= (total ?: 0)) break
             require(page < MAX_THREAD_PAGES) { "超过 $MAX_THREAD_PAGES 页上限" }
         }
+        require(missing == 0 || images > 0 || chars > 0) { "所有图片均不可用，未生成空书。请确认附件权限。" }
         require(chapters > 0) { "没有可导入的内容，请检查权限、楼主筛选和导入模式" }
         progress("正在生成 EPUB · $chapters 节 · $images 张图")
         put("nav.xhtml", xhtml("目录", """<nav epub:type="toc"><ol>$nav</ol></nav>"""))
         val layout = if (mode == ForumMode.COMIC) """<meta property="rendition:layout">pre-paginated</meta>""" else ""
+        // Stable sentinel for undated posts: identical downloads must hash to the same book.
         put("book.opf", """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
             <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
             <dc:identifier id="uid">$source#$mode-$onlyAuthor</dc:identifier><dc:title>${xml(title)}</dc:title>
             <dc:creator>${xml(author)}</dc:creator><dc:language>zh</dc:language><dc:source>$source</dc:source>
-            <meta property="dcterms:modified">${latest ?: java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)}</meta>$layout</metadata>
+            <meta property="dcterms:modified">${latest ?: java.time.Instant.EPOCH}</meta>$layout</metadata>
             <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest>
             <spine>$spine</spine></package>""")
     }

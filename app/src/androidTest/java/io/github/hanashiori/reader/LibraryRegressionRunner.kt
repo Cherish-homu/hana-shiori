@@ -12,9 +12,11 @@ import org.jsoup.Jsoup
 /** Local corpus runner. No test books are packaged in either APK. */
 class LibraryRegressionRunner : Instrumentation() {
     private var forum = false
+    private var seedShelf = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         forum = arguments?.getString("forum") == "true"
+        seedShelf = arguments?.getString("seedShelf") == "true"
         start()
     }
     override fun onStart() {
@@ -30,6 +32,21 @@ class LibraryRegressionRunner : Instrumentation() {
         output.writeText("")
         var failed = 0
         val files = input.listFiles().orEmpty().filter { it.extension.lowercase() in setOf("epub", "pdf", "docx", "txt") }.sortedBy { it.name }
+        if (seedShelf) {
+            val result = runCatching {
+                require(files.isNotEmpty()) { "No local sample books" }
+                val repo = LibraryRepository(targetContext)
+                val report = kotlinx.coroutines.runBlocking {
+                    ImportEngine(targetContext, repo).importUris(targetContext, files.map { android.net.Uri.fromFile(it) }, false)
+                }
+                check(report.issues.isEmpty()) { report.issues.toString() }
+                report.summary()
+            }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", result.getOrElse { it.stackTraceToString() })
+            })
+            return
+        }
         for (file in files) {
             val start = SystemClock.elapsedRealtime()
             val row = JSONObject().put("file", file.name).put("bytes", file.length())

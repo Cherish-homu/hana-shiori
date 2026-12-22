@@ -29,13 +29,24 @@ internal class BrowserPages(private val view: WebView, private val client: Forum
                             val expected = JSONObject.quote(current.substringBefore('#'))
                             view.evaluateJavascript("""(function(){
                                 if(location.href.split('#')[0]!==$expected || document.readyState==='loading')return null;
-                                const msg=document.querySelector('#messagetext p');
-                                const list=document.getElementById('postlist');
-                                if(!list)return msg?msg.parentNode.outerHTML:'';
+                                const msg=document.querySelector('#messagetext,.jump_c');
+                                const list=document.querySelector('#postlist,.postlist,.viewthread') ||
+                                    document.querySelector('[id^=postmessage_], [id^=pid] .message')?.closest('main, #ct, .wp');
+                                const heading=document.querySelector('#thread_subject,.thread_subject,.thread_tit,.threadtitle,h1.ts,.viewthread h1');
+                                if(!list)return msg?msg.outerHTML:'';
                                 const body=list.cloneNode(true);
-                                body.querySelectorAll('script,style,form input,textarea,button,.pob,.po,.sign,.avatar').forEach(n=>n.remove());
-                                const next=document.querySelector('.pg')?.outerHTML || '';
-                                const html=body.outerHTML+next;
+                                const candidates='.showhide,.showhide_hidden,.locked,[hidden],[aria-hidden=true]';
+                                const originals=list.querySelectorAll(candidates);
+                                body.querySelectorAll(candidates).forEach((copy,i)=>{
+                                    const style=getComputedStyle(originals[i]);
+                                    if(style.display==='none'||style.visibility==='hidden')copy.remove();
+                                });
+                                body.querySelectorAll('script,style,input,select,textarea,button,.pob,.po,.sign,.avatar img').forEach(n=>n.remove());
+                                const next=Array.from(document.querySelectorAll('.pg,.pgbtn,.pages,a[rel=next],a.next')).map(n=>n.outerHTML).join('');
+                                const title=document.createElement('span');
+                                title.id='thread_subject';
+                                title.textContent=heading?.textContent || document.title.split(' - ')[0];
+                                const html=title.outerHTML+body.outerHTML+next;
                                 return html.length>5242880?'TOO_LARGE':html;
                             })()""") { cont.resume(it) }
                         }

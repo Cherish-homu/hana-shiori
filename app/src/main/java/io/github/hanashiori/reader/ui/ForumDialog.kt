@@ -26,7 +26,8 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
     var browser by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<WebView?>(null) }
     var resume by remember { mutableStateOf(true) }
-    var onlyAuthor by remember { mutableStateOf(true) }
+    var onlyAuthor by remember { mutableStateOf(false) }
+    var tolerateMissing by remember { mutableStateOf(true) }
     var mode by remember { mutableStateOf(ForumMode.MIXED) }
     var message by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -73,6 +74,12 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                         Checkbox(resume, { resume = it })
                         Text("续传上次未完成的帖子")
                     }
+                    if (mode == ForumMode.MIXED) {
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(tolerateMissing, { tolerateMissing = it })
+                            Text("外链或失效图片用文字标记，保留正文")
+                        }
+                    }
                     Text(when (mode) {
                         ForumMode.COMIC -> "只收图片，一图一页。"
                         ForumMode.MIXED -> "保留文字和站内插图，按楼层分章。"
@@ -94,6 +101,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                     try {
                         val cookies = CookieManager.getInstance()
                         val browserView = selected
+                        var missing = 0
                         val title = withContext(Dispatchers.IO) {
                             val file = File.createTempFile("thread-", ".epub", context.cacheDir)
                             temp = file
@@ -102,12 +110,17 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                             val pageReader = browserView?.let { BrowserPages(it, client) }
                             buildForumBook(file, id, mode, onlyAuthor, { status ->
                                 launch(Dispatchers.Main) { message = status }
-                            }, pageReader?.let { it::read }, checkpoint, client::fetch)
+                            }, pageReader?.let { it::read }, checkpoint,
+                                onMissingImage = if (tolerateMissing) ({ missing = it }) else null,
+                                fetch = client::fetch)
                         }
                         committing = true
                         message = "正在加入书架"
                         val book = vm.addForumBook(temp!!, title)
                         withContext(Dispatchers.IO) { checkpoint?.clear() }
+                        if (missing > 0) android.widget.Toast.makeText(
+                            context, "已导入，$missing 张图片未保存，已在原位置标记", android.widget.Toast.LENGTH_LONG,
+                        ).show()
                         close()
                         open(book)
                     } catch (e: CancellationException) {

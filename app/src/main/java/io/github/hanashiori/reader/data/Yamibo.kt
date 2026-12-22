@@ -4,6 +4,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.net.URI
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -33,23 +34,50 @@ internal data class Post(val id: String, val uid: String, val name: String, val 
 @kotlinx.serialization.Serializable
 internal data class ThreadPage(val title: String, val posts: List<Post>, val next: Boolean, val lastPage: Int? = null)
 
+internal fun decodeForumPage(bytes: ByteArray): String = try {
+    Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+} catch (_: java.nio.charset.CharacterCodingException) {
+    bytes.toString(charset("GB18030"))
+}
+
+private val postRoot = Regex("""(?:post_|pid_?)([0-9]+)""")
+private val messageId = Regex("""postmessage_(\d+)""")
+private val hiddenStyle = Regex("""(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b""")
+
 internal fun parseThread(html: String, url: String): ThreadPage {
     val doc = Jsoup.parse(html, url)
+    val reason = (doc.selectFirst("#messagetext p") ?: doc.selectFirst("#messagetext, .jump_c"))
+        ?.text()?.take(100).orEmpty()
     val title = doc.getElementById("thread_subject")?.text().orEmpty()
-    require(title.isNotBlank()) {
-        val reason = doc.selectFirst("#messagetext p")?.text()?.take(100).orEmpty()
+        .ifBlank { doc.selectFirst(".thread_subject, .thread_tit, .threadtitle, h1.ts, .viewthread h1")?.text().orEmpty() }
+        .ifBlank { doc.title().substringBefore(" - ") }
+    val bodies = doc.select("[id^=postmessage_], [id^=pid] .message, [id^=post_] .message, .plc .message")
+    require(title.isNotBlank() && bodies.isNotEmpty()) {
         if (reason.isBlank()) "未读到帖子。请在站内浏览器确认能看到正文后再选帖。"
         else "论坛提示「$reason」。请在站内浏览器确认登录状态和阅读权限。"
     }
-    val posts = doc.select("[id^=postmessage_]").map { body ->
-        val root = body.parents().firstOrNull { it.id().matches(Regex("post_[0-9]+")) }
-            ?: error("无法识别楼层，请切到电脑版帖子")
-        val author = root.selectFirst(".authi a.xw1, .pls .authi a, .authi a[href*=uid]")
+    val seenPosts = mutableSetOf<String>()
+    val posts = bodies.mapNotNull { body ->
+        val parents = body.parents()
+        if (body.closest(".locked, .showhide_hidden, .quote, [hidden], [aria-hidden=true]") != null ||
+            (parents + body).any { hiddenStyle.containsMatchIn(it.attr("style")) }) return@mapNotNull null
+        val root = parents.firstOrNull { it.id().matches(postRoot) }
+            ?: body.takeIf { it.id().matches(postRoot) }
+            ?: parents.firstOrNull { it.hasClass("plc") || it.hasAttr("data-pid") }
+        val pid = messageId.matchEntire(body.id())?.groupValues?.get(1)
+            ?: root?.let { postRoot.matchEntire(it.id())?.groupValues?.get(1) }
+            ?: root?.attr("data-pid")?.takeIf { it.matches(Regex("[0-9]+")) }
+            ?: return@mapNotNull null
+        if (!seenPosts.add(pid)) return@mapNotNull null
+        val scope = root ?: body
+        val author = scope.selectFirst(".authi a.xw1, .pls .authi a, .authi a[href*=uid], .authi a[href*=space], .pi a[href*=uid], .userinfo a[href*=uid], .avatar a[href*=uid]")
         val uid = Regex("uid[=-]([0-9]+)").find(author?.attr("href").orEmpty())?.groupValues?.get(1)
-        body.select("script,style,.quote,blockquote,.pstatus,.aimg_tip,.attach_tips,.tip,.showhide,.locked").remove()
+        body.select("script,style,form,textarea,button,.quote,blockquote,.pstatus,.aimg_tip,.attach_tips,.tip,.locked,.showhide_hidden,.showhide > h4,[hidden],[aria-hidden=true],.sign").remove()
+        body.select("[style]").filter { hiddenStyle.containsMatchIn(it.attr("style")) }.forEach { it.remove() }
         val parts = mutableListOf<ForumPart>()
         val line = StringBuilder()
         val imageIds = mutableSetOf<String>()
+        val inlineImages = mutableSetOf<String>()
         fun flush() {
             val value = line.toString().trim()
             if (value.isNotEmpty()) parts += ForumPart(text = value)
@@ -59,11 +87,15 @@ internal fun parseThread(html: String, url: String): ThreadPage {
             val split = el.isBlock || el.normalName() == "br"
             if (split) flush()
             if (el.normalName() == "img") {
-                if (el.id().isNotBlank() && !imageIds.add(el.id())) return
-                val src = listOf("zoomfile", "file", "data-src", "src").firstNotNullOfOrNull {
-                    el.absUrl(it).takeIf(String::isNotBlank)
-                }.orEmpty()
-                if (src.isBlank() || "/static/image/" in src || el.hasClass("vm") && el.hasAttr("smilieid")) return
+                if (el.hasAttr("smilieid")) return
+                val src = listOf("zoomfile", "file", "data-original", "data-src", "data-lazy-src", "src").firstNotNullOfOrNull {
+                    el.absUrl(it).takeIf { link ->
+                        (link.startsWith("https://") || link.startsWith("http://")) && "/static/image/" !in link
+                    }
+                }.orEmpty().replaceFirst("http://bbs.yamibo.com/", FORUM)
+                if (src.isBlank() || el.id().isNotBlank() && !imageIds.add(el.id())) return
+                if (body !in el.parents() && src in inlineImages) return
+                inlineImages += src
                 flush()
                 parts += ForumPart(image = src)
             } else el.childNodes().forEach {
@@ -72,29 +104,42 @@ internal fun parseThread(html: String, url: String): ThreadPage {
                     is TextNode -> line.append(it.wholeText)
                 }
             }
+            if (el.normalName() == "a" && el.selectFirst("img") == null) {
+                val href = el.absUrl("href")
+                val tid = threadId(href)
+                if (tid != null && href != el.text()) line.append("（${FORUM}thread-$tid-1-1.html）")
+            }
             if (split) flush()
         }
         visit(body)
-        root.select(".pattl img[id^=aimg_], .imgattach img[id^=aimg_]").forEach {
-            if (!it.parents().contains(body)) visit(it)
+        flush()
+        scope.select(".pattl img, .imgattach img, .img_one img, .attachlist img[id^=aimg_]").forEach {
+            if (!it.parents().contains(body) && it.closest(".locked, .showhide_hidden, .quote, [hidden], [aria-hidden=true], .aimg_tip") == null &&
+                it.parents().none { parent -> hiddenStyle.containsMatchIn(parent.attr("style")) }) visit(it)
         }
-        val posted = root.selectFirst("[id^=authorposton]")?.let {
+        val posted = scope.selectFirst("[id^=authorposton]")?.let {
             it.selectFirst("span[title]")?.attr("title") ?: it.text()
         }
         val timestamp = posted?.let { Regex("""\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}""").find(it)?.value }
-        Post(body.id(), uid.orEmpty(), author?.text().orEmpty(), parts, timestamp)
+        Post("postmessage_$pid", uid.orEmpty(), author?.text().orEmpty(), parts, timestamp)
     }
     require(posts.isNotEmpty()) { "没有可读楼层，请检查登录状态和阅读权限" }
-    val current = Regex("""thread-\d+-(\d+)-""").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+    fun pageNumber(link: String) = Regex("""(?:thread-\d+-|[?&]page=)(\d+)""").find(link)?.groupValues?.get(1)?.toIntOrNull()
+    val current = pageNumber(url) ?: 1
     val last = doc.select(".pg label span[title], .pg label span").mapNotNull {
         Regex("""\d+""").find(it.attr("title").ifBlank { it.text() })?.value?.toIntOrNull()
     }.maxOrNull()
-    val later = doc.select(".pg a").any { a ->
+    val later = doc.select(".pg a, .pgs a, .pgbtn a, .pages a, a[rel=next], a.next").any { a ->
         val link = a.absUrl("href")
-        threadId(link) == threadId(url) && a.text().trim().toIntOrNull()?.let { it > current } == true
+        threadId(link) == threadId(url) && (pageNumber(link) ?: a.text().trim().toIntOrNull() ?: 0) > current
     }
-    return ThreadPage(title, posts, doc.selectFirst(".pg a.nxt") != null || later || (last ?: 0) > current, last)
+    val nextButton = doc.select(".pg a.nxt").any {
+        it.attr("href").isBlank() || threadId(it.absUrl("href")) == threadId(url) && pageNumber(it.absUrl("href")) == null
+    }
+    return ThreadPage(title, posts, nextButton || later || (last ?: 0) > current, last)
 }
+
+internal class UnavailableImage(message: String) : Exception(message)
 
 internal class ForumClient(private val cookie: (String) -> String?, private val checkActive: () -> Unit) {
     fun countPage(bytes: Int) {
@@ -106,12 +151,13 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
     private var previous = 0L
 
     fun fetch(url: String, referer: String, image: Boolean): ByteArray {
-        require(forumUrl(url)) { "仅支持百合会站内 HTTPS 图片。小说可选择纯文字模式。" }
+        if (image && !forumUrl(url)) throw UnavailableImage("外链或非 HTTPS 图片")
+        require(forumUrl(url)) { "仅支持百合会站内 HTTPS 地址" }
         if (image) {
             val uri = URI(url)
-            require(uri.path.startsWith("/data/attachment/") ||
-                uri.path == "/forum.php" && uri.rawQuery.orEmpty().split('&').contains("mod=attachment")) {
-                "含非论坛附件图片，可改用纯文字模式"
+            if (!(uri.path.startsWith("/data/attachment/") ||
+                uri.path == "/forum.php" && uri.rawQuery.orEmpty().split('&').contains("mod=attachment"))) {
+                throw UnavailableImage("非论坛附件图片")
             }
         }
         checkActive()
@@ -129,6 +175,7 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
             cookie(url)?.let { conn.setRequestProperty("Cookie", it) }
             val status = conn.responseCode
             if (status != 200) {
+                if (image && status in listOf(403, 404, 410)) throw UnavailableImage("图片不可用（HTTP $status）")
                 val resource = if (image) "图片" else "帖子"
                 val help = when {
                     image -> "请在论坛确认可查看图片，小说可选纯文字。"
