@@ -136,13 +136,21 @@ class TextReaderHandle {
 
     fun restorePosition(position: ReadingPosition, callback: () -> Unit) {
         val id = ++nextCaptureId
-        synchronized(restoreCallbacks) { restoreCallbacks[id] = callback }
+        synchronized(restoreCallbacks) { restoreCallbacks.clear(); restoreCallbacks[id] = callback }
         val p = position
         evaluate("if(Hana.restoreStartPosition)Hana.restoreStartPosition(${p.spine},${p.page},${p.spineFraction},${p.fraction},$id);else {if(Hana.setStartPosition)Hana.setStartPosition(${p.spine},${p.page},${p.spineFraction},${p.fraction});else Hana.goPercent(${p.fraction});setTimeout(()=>HanaCapture.restored($id),300);}")
     }
 
     fun onPositionRestored(id: Int) {
-        webView?.post { synchronized(restoreCallbacks) { restoreCallbacks.remove(id) }?.invoke() }
+        val view = webView ?: return
+        view.post {
+            if (webView !== view) return@post
+            view.postVisualStateCallback(id.toLong(), object : WebView.VisualStateCallback() {
+                override fun onComplete(requestId: Long) {
+                    if (webView === view) synchronized(restoreCallbacks) { restoreCallbacks.remove(id) }?.invoke()
+                }
+            })
+        }
     }
 
     fun cancelCaptures() { synchronized(captureCallbacks) { captureCallbacks.clear() } }
@@ -664,6 +672,12 @@ fun TextReaderView(
                 androidx.compose.material3.Text("返回原文", color = ComposeColor(readerColors(settings.theme).second))
             }
         }
+    }
+    // Keep the WebView laid out, but cover its initial, unpaginated frame.
+    if (!curlReady && !loadFailed) {
+        Box(Modifier.fillMaxSize().background(ComposeColor(bg)).pointerInput(Unit) {
+            awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+        })
     }
     if (loadFailed || (useCurl && snapshotFailures > 3)) {
         Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {

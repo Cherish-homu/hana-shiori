@@ -8,7 +8,7 @@ import java.io.File
 import java.io.InputStream
 
 object BookFiles {
-    private fun hasGrant(context: Context, uri: Uri): Boolean = context.contentResolver.persistedUriPermissions.any { grant ->
+    private fun hasGrant(context: Context, uri: Uri): Boolean = runCatching { context.contentResolver.persistedUriPermissions }.getOrNull().orEmpty().any { grant ->
         grant.isReadPermission && (grant.uri == uri || runCatching {
             grant.uri.authority == uri.authority && DocumentsContract.isTreeUri(grant.uri) &&
                 DocumentsContract.isTreeUri(uri) && DocumentsContract.getTreeDocumentId(grant.uri) == DocumentsContract.getTreeDocumentId(uri)

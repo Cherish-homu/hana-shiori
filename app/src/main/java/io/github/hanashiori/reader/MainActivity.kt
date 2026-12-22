@@ -164,12 +164,12 @@ private fun HanaApp(vm: ReaderViewModel) {
 
     LaunchedEffect(vm.lastImport) {
         val r = vm.lastImport ?: return@LaunchedEffect
-        vm.clearImportReport()
         if (r.issues.isEmpty()) {
             snackbar.showSnackbar(r.summary())
         } else {
             report = r
         }
+        if (vm.lastImport === r) vm.clearImportReport()
     }
     LaunchedEffect(vm.transientMessage) {
         val message = vm.transientMessage ?: return@LaunchedEffect

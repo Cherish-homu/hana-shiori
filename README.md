@@ -2,23 +2,50 @@
 
 <img src="icon-512.png" width="96" height="96" alt="花栞图标">
 
-[下载 0.1.13 测试版 APK](https://github.com/Cherish-homu/hana-shiori/releases/download/v0.1.13/Hana-Shiori-0.1.13.apk) · [测试版说明](https://github.com/Cherish-homu/hana-shiori/releases/tag/v0.1.13) · [最新稳定版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
+[下载 0.1.18 测试版 APK](https://github.com/Cherish-homu/hana-shiori/releases/download/v0.1.18/Hana-Shiori-0.1.18.apk) · [测试版说明](https://github.com/Cherish-homu/hana-shiori/releases/tag/v0.1.18) · [最新稳定版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
 
 一款支持本地离线阅读与百合会帖子导入的开源简体中文 Android 漫画与小说阅读器。支持 EPUB 漫画与小说、PDF、DOCX、TXT、系列分卷及原文件分享。
 
-- 当前源码：`0.1.14`（versionCode 16），上方下载链接为已发布的 0.1.13 测试版
+- 当前测试版为 `0.1.18`（versionCode 20）
 - 包名：`io.github.hanashiori.reader`
 - 最低系统：Android 8.0（API 26）
 - 新增 INTERNET 权限，用于百合会站内浏览、登录和导入。阅读书籍的 WebView 禁用网络加载。
 - 许可证：GPL-3.0-or-later（源码见本目录）
 
-## 主分支近期改动（未发布）
+## 0.1.18 · EPUB 目录和版式识别
+
+### 这次主要修复了什么
+
+- **小说正文只显示一页**。混排 EPUB 的封面和插图可以使用固定版式，长正文仍能按屏幕大小分页。修复了带固定视口尺寸的文字页和夹在大量插图之间的正文被当成漫画页的问题。
+- **目录漏章或跳错位置**。保留同名但锚点不同的条目，支持目录页内跳转。优先使用书中指定的目录，避免把地标导航当成章节列表。
+- **扫描漫画识别**。书前有扉页和文字说明的图片书也能识别为漫画。
+
+### 安装和测试
+
+下载 `Hana-Shiori-0.1.18.apk`，在 Android 8.0 或更高版本上安装。同签名旧版可直接覆盖安装，无需重新导入。若系统提示签名冲突，请保留旧版，避免卸载导致应用内书籍和阅读记录丢失。
+
+欢迎测试含彩页的长篇小说、同名章节和扫描漫画。遇到问题时，请在 [Issues](https://github.com/Cherish-homu/hana-shiori/issues) 提供 Android 版本、翻页模式、复现步骤和错误提示。请勿上传私人书籍或账号信息。
+
+本次通过 21 项单元测试、9 项 EPUB 识别用例和 19 个文件的解析回归测试。已在 Android 15 模拟器上从 0.1.17 覆盖安装。
+
+## 0.1.17 · 混排小说与旧进度
+
+- 逐章判断版式。旧版只记录章节位置时，从该章开头恢复，避免跳过正文。
+- 保留整本固定版式漫画的分页方式。
+
+## 0.1.16 · 横向手势、书架与帖子导入
 
 - 在横向阅读区上下留白处也可以点按和滑动翻页。复杂固定版式 EPUB 支持边缘点按，书内链接优先。
 - 百合会导入新增部分移动版模板、GB18030、图文缺图标记和多作者目录。
 - 横向快速翻页支持短促轻扫。文字页拖动时可预览相邻内容，松手后最多翻一页，拖回原位可取消。PDF 也可点左右边缘翻页，中间区域开关工具栏。
 - 书架按数字排列文件名，支持小数卷号和全角数字。有卷号的分卷排在无卷号的分卷前面。
 - 保存书架时先写完新索引，再原子替换旧索引，降低写入中断导致索引丢失的风险。
+
+## 0.1.15 · 导入定位和横向阅读首屏
+
+- 选取单本书后自动回到书架顶部并清除搜索条件。点击“刚刚导入”即可打开新书，重复选择同一文件时会显示“已在书架”。
+- 导入遇到异常时显示失败原因，并允许重新选择。新增文件提供方返回无扩展名 EPUB 时的识别和去重测试。
+- 打开流式 EPUB 时，等待排版和阅读位置恢复后再显示正文，避免短暂露出首页再跳到上次进度。
 
 ## 0.1.14 · 长帖续传和漫画兼容
 

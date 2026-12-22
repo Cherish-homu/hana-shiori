@@ -144,7 +144,7 @@ const fs = require('node:fs');
     const script=fs.readFileSync(require('node:path').join(__dirname, '../app/src/main/java/io/github/hanashiori/reader/data/ReaderScript.kt'),'utf8').split('"""')[1];
     await p.setContent('<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>html{overflow:hidden}body{margin:0;overflow:auto;width:100vw}body.horizontal{column-width:100vw;column-gap:0;column-fill:auto}#book{display:contents}section{break-before:column}</style><div id="book">' + '<section class="chapter">花栞</section>'.repeat(10) + '</div>');
     await p.addScriptTag({content:script});
-    await p.evaluate(()=>{window.HanaPos={layout(){},update(a,b,c,page){window.reported=page},tap(){window.taps++}}; window.taps=0; Hana.direct=true;Hana.setMode('horizontal')});
+    await p.evaluate(()=>{window.HanaPos={layout(){},update(a,b,c,page){window.reported=page},tap(){window.taps++}}; window.taps=0; Hana.direct=true;Hana.setMode('horizontal');return Hana.restoreStartPosition(0,0,0,0,1)});
     await p.waitForTimeout(300);
     await test(p);
 

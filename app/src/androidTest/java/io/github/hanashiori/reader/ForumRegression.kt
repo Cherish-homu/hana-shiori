@@ -102,11 +102,30 @@ internal fun forumRegression(context: Context) = runBlocking {
         val source = EpubParser.open(book, File(dir, "$mode-out"))
         check(source.pkg.spine.size == 2 && source.pkg.title == title)
         if (mode == ForumMode.COMIC) check(source.pages.count { it.simpleImage != null } == 2)
+        if (mode == ForumMode.TEXT) verifySharedEpub(context, book)
         if (mode == ForumMode.MIXED) runBlocking {
             val engine = ImportEngine(context, LibraryRepository(context))
             val id = engine.importGenerated(book, title).bookId
             check(id != null && engine.importGenerated(book, title).bookId == id)
         }
+    }
+}
+
+private suspend fun verifySharedEpub(context: Context, file: File) {
+    val shared = File.createTempFile("shared-epub-", ".bin", context.cacheDir)
+    try {
+        file.copyTo(shared, overwrite = true)
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", shared)
+        val repo = LibraryRepository(context)
+        val engine = ImportEngine(context, repo)
+        val first = engine.importUris(context, listOf(uri))
+        val id = checkNotNull(first.bookId) { first.issues.toString() }
+        check(first.imported + first.duplicates == 1)
+        val second = engine.importUris(context, listOf(uri))
+        check(second.bookId == id && second.duplicates == 1 && second.imported == 0)
+        check(repo.load().books.single { it.id == id }.format == BookFormat.EPUB)
+    } finally {
+        shared.delete()
     }
 }
 

@@ -110,40 +110,56 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    var shelfFocus by mutableStateOf<ImportReport?>(null)
+        private set
+
+    fun dismissShelfFocus() {
+        shelfFocus = null
+    }
+
     fun importUris(uris: List<Uri>, allowSeries: Boolean = true) {
-        if (uris.isEmpty() || importing) return
-        viewModelScope.launch {
-            importing = true
-            importStatus = "正在导入 ${uris.size} 个文件…"
-            val report = withContext(Dispatchers.IO) {
-                importer.importUris(getApplication(), uris, allowSeries)
-            }
-            finishImport(report)
+        if (uris.isEmpty()) return
+        runImport("正在导入 ${uris.size} 个文件…") {
+            importer.importUris(getApplication(), uris, allowSeries)
         }
     }
 
     fun importFromTree(uri: Uri, organizeAsSeries: Boolean = true) {
-        if (importing) return
-        viewModelScope.launch {
-            importing = true
-            importStatus = "正在读取文件夹…"
-            val report = withContext(Dispatchers.IO) {
-                importer.importTree(getApplication(), uri, organizeAsSeries)
-            }
-            finishImport(report)
+        runImport("正在读取文件夹…") {
+            importer.importTree(getApplication(), uri, organizeAsSeries)
         }
     }
 
-    private suspend fun finishImport(report: ImportReport) {
-        lastImport = report
-        importing = false
-        importStatus = null
-        val snapshot = withContext(Dispatchers.IO) { repo.load() }
-        books = snapshot.books
-        series = snapshot.series
+    private fun runImport(status: String, action: suspend () -> ImportReport) {
+        if (importing) return
+        viewModelScope.launch {
+            importing = true
+            dismissShelfFocus()
+            importStatus = status
+            try {
+                val (report, snapshot) = withContext(Dispatchers.IO) { action() to repo.load() }
+                books = snapshot.books
+                series = snapshot.series
+                if (report.bookId != null) {
+                    check(books.any { it.id == report.bookId }) { "书架未能载入这本书，请重新选择文件" }
+                    shelfFocus = report
+                }
+                lastImport = report
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastImport = ImportReport(issues = listOf(io.github.hanashiori.reader.data.ImportIssue(
+                    "导入失败", e.message ?: "请确认文件可读取后重试"
+                )))
+            } finally {
+                importing = false
+                importStatus = null
+            }
+        }
     }
 
     fun openBook(bookId: String) {
+        dismissShelfFocus()
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             withContext(Dispatchers.IO) { repo.touch(bookId, now) }

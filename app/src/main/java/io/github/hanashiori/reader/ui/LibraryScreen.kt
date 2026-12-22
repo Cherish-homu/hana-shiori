@@ -89,7 +89,19 @@ fun LibraryScreen(
             else -> books.filter { it.seriesId !in ids }.sortedWith(compareBy(NaturalOrder()) { it.title })
         }
     }
+    val focus = vm.shelfFocus
+    val picked = books.firstOrNull { it.id == focus?.bookId }
     val grid = androidx.compose.runtime.key(tab, query, list) { rememberLazyGridState() }
+    LaunchedEffect(focus, tab, query, grid) {
+        if (focus == null) return@LaunchedEffect
+        if (tab != 0 || query.isNotEmpty()) {
+            tab = 0
+            clearSearch()
+        } else {
+            clearSearch()
+            grid.scrollToItem(0)
+        }
+    }
     val compact = list || tab == 1 || query.isNotBlank()
     Box(Modifier.fillMaxSize().background(Cream).statusBarsPadding().navigationBarsPadding()) {
         Column {
@@ -109,7 +121,7 @@ fun LibraryScreen(
                     Icon(Icons.Outlined.AutoStories, null, tint = LavenderDeep,
                         modifier = Modifier.padding(start = 6.dp, end = 9.dp).size(27.dp))
                     Text("花栞", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "搜索书架", tint = Ink) }
+                    IconButton(onClick = { vm.dismissShelfFocus(); searching = true }) { Icon(Icons.Outlined.Search, "搜索书架", tint = Ink) }
                     IconButton(onClick = { showStorage = true }) { Icon(Icons.Outlined.DonutLarge, "存储空间", tint = Ink) }
                 }
             }
@@ -118,7 +130,7 @@ fun LibraryScreen(
                     listOf("书架", "最近阅读", "系列").forEachIndexed { index, name ->
                         val active = index == tab
                         Column(
-                            Modifier.weight(1f).clickable { tab = index }.height(48.dp),
+                            Modifier.weight(1f).clickable { vm.dismissShelfFocus(); tab = index }.height(48.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -146,10 +158,15 @@ fun LibraryScreen(
                         }
                     }
                 } else {
-                    val resume = recent.firstOrNull()
+                    val resume = picked ?: recent.firstOrNull()
                     if (tab == 0 && resume != null && query.isBlank()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            ContinueReadingCard(resume, vm.coverFile(resume)) { onOpenBook(resume.id) }
+                            val label = when {
+                                picked == null -> "继续阅读"
+                                (focus?.imported ?: 0) > 0 -> "刚刚导入"
+                                else -> "已在书架"
+                            }
+                            ContinueReadingCard(resume, vm.coverFile(resume), label) { onOpenBook(resume.id) }
                         }
                     }
                     val showGroups = tab != 1 && query.isBlank()
@@ -256,7 +273,7 @@ private fun ShelfRow(title: String, info: String, cover: java.io.File?, progress
 }
 
 @Composable
-private fun ContinueReadingCard(book: Book, cover: java.io.File?, onClick: () -> Unit) {
+private fun ContinueReadingCard(book: Book, cover: java.io.File?, label: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -275,7 +292,7 @@ private fun ContinueReadingCard(book: Book, cover: java.io.File?, onClick: () ->
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("继续阅读", style = MaterialTheme.typography.labelLarge, color = LavenderDeep, modifier = Modifier.weight(1f))
+                Text(label, style = MaterialTheme.typography.labelLarge, color = LavenderDeep, modifier = Modifier.weight(1f))
                 Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, tint = LavenderDeep, modifier = Modifier.size(19.dp))
             }
             Spacer(Modifier.height(5.dp))

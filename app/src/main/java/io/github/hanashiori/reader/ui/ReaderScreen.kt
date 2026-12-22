@@ -146,6 +146,9 @@ fun ReaderScreen(
     }
 
     var loadState by remember(book.id) { mutableStateOf<ReaderLoadState>(ReaderLoadState.Loading) }
+    fun legacyPage(page: Int, spine: Int, fraction: Float) =
+        book.format == io.github.hanashiori.reader.data.BookFormat.EPUB &&
+            io.github.hanashiori.reader.data.wasFixedPage(book.pageCount, page, spine, fraction)
     var position by remember(book.id) { mutableStateOf(book.progress) }
     val latestPosition by rememberUpdatedState(position)
     var toolbarVisible by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -275,7 +278,9 @@ fun ReaderScreen(
                         initialFraction = position.fraction,
                         initialSpine = position.spine,
                         initialPage = position.page,
-                        initialSpineFraction = position.spineFraction,
+                        initialSpineFraction = if (position.spineFraction < 0f &&
+                            legacyPage(position.page, position.spine, position.fraction)
+                        ) 0f else position.spineFraction,
                         rightToLeft = pageRightToLeft,
                         handle = textHandle,
                         modifier = Modifier.fillMaxSize(),
@@ -436,6 +441,8 @@ fun ReaderScreen(
                         if (doc is LoadedDocument.Fixed) jumpRequest = bookmark.spine
                         else if (pageMode) jumpRequest = bookmark.page
                         else if (bookmark.spineFraction >= 0f) textHandle.goPosition(bookmark.spine, bookmark.spineFraction)
+                        else if (legacyPage(bookmark.page, bookmark.spine, bookmark.fraction))
+                            textHandle.goPosition(bookmark.spine, 0f)
                         else textHandle.goPercent(bookmark.fraction)
                         showToc = false
                     },

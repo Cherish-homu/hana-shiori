@@ -129,7 +129,7 @@ object EpubParser {
         imageBookPages(pkg, contentDir)?.let { pages ->
             return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
         }
-        val stamp = "r13-direct-1:$sourceStamp"
+        val stamp = "r17-mixed-1:$sourceStamp"
         val generated = File(contentDir, ".hana-render-stamp")
         val cached = File(contentDir, "hana-reader.html")
         val html = if (cached.isFile && generated.isFile && generated.readText() == stamp) cached
@@ -143,22 +143,31 @@ object EpubParser {
         val pages = mutableListOf<FixedPage>()
         var images = 0
         var viewportPages = 0
-        var shortTextPages = 0
+        var textAfterImage = false
+        var visualPage = false
         for ((index, spine) in pkg.spine.withIndex()) {
             checkInterrupted()
             val page = fixedPage(pkg, contentDir, spine, index)
             pages += page
             val hasViewport = page.viewportWidth > 0 && page.viewportHeight > 0
             if (hasViewport) viewportPages++
-            if (page.simpleImage != null) images++ else if (!hasViewport) {
+            if (page.simpleImage != null) {
+                if (textAfterImage) return null
+                images++
+                visualPage = true
+            } else {
                 val body = Jsoup.parse(File(contentDir, spine.item.path), null, "").body()
-                if (body.select("img,svg,video,table").isNotEmpty() || body.text().length > 2000) return null
-                shortTextPages++
+                // A numeric viewport can also be present on long prose chapters.
+                val visual = body.selectFirst("img,svg,video,table") != null
+                val text = body.text()
+                if (text.length > 2000 || (visual && !hasViewport)) return null
+                if (!visual && text.isNotBlank() && images > 0) textAfterImage = true
+                if (visual) visualPage = true
             }
-            // Ordinary text books stop early rather than rescanning their spine.
-            if (shortTextPages > 3 || (index == 4 && images < 4 && viewportPages < 5)) return null
+            // Stop when neither the viewport nor the 90% image rule can still succeed.
+            if (viewportPages < pages.size && (pages.size - images) * 10 > pkg.spine.size) return null
         }
-        return pages.takeIf { (images > 0 && images * 10 >= pages.size * 9) || viewportPages == pages.size }
+        return pages.takeIf { (images > 0 && images * 10 >= pages.size * 9) || (visualPage && viewportPages == pages.size) }
     }
 
     fun assetUrl(relativePath: String): String =
@@ -289,7 +298,7 @@ object EpubParser {
             val id = element.attr("id")
             val href = element.attr("href")
             if (id.isBlank() || href.isBlank()) return@forEach
-            val path = resolvePath(opfDir, href.substringBefore('#'))
+            val path = resolvePath(opfDir, href.substringBefore('#').substringBefore('?'))
             val mediaType = element.attr("media-type")
             items[id] = EpubItem(
                 id = id,
@@ -331,18 +340,22 @@ object EpubParser {
             ?.lowercase()
         val appleFixed = metadata?.select("meta[name=fixed-layout]").orEmpty()
             .any { it.attr("content").equals("true", ignoreCase = true) }
-        val spineLayoutFixed = spine.any {
-            it.properties.contains("rendition:layout-pre-paginated", ignoreCase = true)
-        }
-        val fixed = layoutValue == "pre-paginated" || appleFixed || spineLayoutFixed
+        val fixed = uniformlyFixed(
+            when (layoutValue?.trim()) {
+                "pre-paginated" -> true
+                "reflowable" -> false
+                else -> appleFixed
+            },
+            spine.map { it.properties },
+        )
         val rtl = spineElement.attr("page-progression-direction").equals("rtl", ignoreCase = true) ||
             opf.select("meta[property='rendition:page-progression-direction']").firstOrNull()
                 ?.text()?.equals("rtl", ignoreCase = true) == true
-        val toc = readToc(opf, opfDir, items, spine, contentDir)
+        val toc = readToc(spineElement.attr("toc"), items, spine, contentDir)
         val titles = MutableList(spine.size) { index ->
             if (fixed) "第 ${index + 1} 页" else "第 ${index + 1} 章"
         }
-        toc.forEach { entry ->
+        toc.distinctBy { it.spineIndex }.forEach { entry ->
             if (entry.spineIndex in titles.indices && entry.label.isNotBlank()) {
                 titles[entry.spineIndex] = entry.label
             }
@@ -371,9 +384,11 @@ object EpubParser {
         return suffix?.trim().orEmpty()
     }
 
+    private fun Element.hasToken(name: String, token: String) =
+        attr(name).split(Regex("""\s+""")).any { it.equals(token, ignoreCase = true) }
+
     private fun readToc(
-        opf: Document,
-        opfDir: String,
+        ncxId: String,
         items: Map<String, EpubItem>,
         spine: List<EpubSpineItem>,
         contentDir: File,
@@ -387,22 +402,27 @@ object EpubParser {
             if (navFile.isFile) {
                 runCatching {
                     val doc = Jsoup.parse(navFile, null, "")
-                    val navElement = doc.select("nav").firstOrNull {
-                        it.attr("epub:type").contains("toc") || it.attr("type").contains("toc")
-                    } ?: doc.selectFirst("nav")
+                    val menus = doc.select("nav")
+                    val navElement = menus.firstOrNull {
+                        it.hasToken("epub:type", "toc") || it.hasToken("type", "toc") || it.hasToken("role", "doc-toc")
+                    } ?: menus.firstOrNull {
+                        it.attr("epub:type").isBlank() && it.attr("type").isBlank() &&
+                            it.attr("role") in setOf("", "navigation")
+                    }
                     navElement?.select("a[href]")?.forEach { a ->
-                        val href = a.attr("href")
-                        addToc(out, a.text(), href, nav.path.substringBeforeLast('/', ""), spine)
+                        val href = a.attr("href").trim()
+                        addToc(out, a.text(), href, nav.path, spine)
                     }
                 }
             }
         }
         if (out.isEmpty()) {
-            val ncx = items.values.firstOrNull {
+            val candidates = listOfNotNull(items[ncxId]) + items.values.filter {
                 it.mediaType == "application/x-dtbncx+xml" ||
                     it.href.substringBefore('?').endsWith(".ncx", ignoreCase = true)
             }
-            if (ncx != null) {
+            for (ncx in candidates.distinctBy { it.path }) {
+                if (out.isNotEmpty()) break
                 val ncxFile = File(contentDir, ncx.path)
                 if (ncxFile.isFile) {
                     runCatching {
@@ -418,25 +438,28 @@ object EpubParser {
                                 it.tagName().substringAfter(':') == "content"
                             }?.attr("src").orEmpty()
                             if (src.isNotBlank()) {
-                                addToc(out, label, src, ncx.path.substringBeforeLast('/', ""), spine)
+                                addToc(out, label, src, ncx.path, spine)
                             }
                         }
                     }
                 }
             }
         }
-        return out.distinctBy { it.spineIndex to it.label }.sortedBy { it.spineIndex }
+        return out.distinctBy {
+            Triple(it.spineIndex, Uri.decode(it.href.substringAfter('#', "")), it.label)
+        }
     }
 
     private fun addToc(
         out: MutableList<EpubTocEntry>,
         rawLabel: String,
         href: String,
-        baseDir: String,
+        sourcePath: String,
         spine: List<EpubSpineItem>,
     ) {
-        if (href.isBlank() || href.startsWith("http://") || href.startsWith("https://")) return
-        val path = resolvePath(baseDir, href.substringBefore('#').substringBefore('?'))
+        if (href.isBlank() || Uri.parse(href).scheme != null || href.startsWith("//")) return
+        val relative = href.substringBefore('#').substringBefore('?')
+        val path = if (relative.isBlank()) sourcePath else resolvePath(sourcePath.substringBeforeLast('/', ""), relative)
         val index = spine.indexOfFirst { it.item.path == path }
         if (index >= 0) {
             val label = repairMojibake(rawLabel).ifBlank { "第 ${index + 1} 章" }

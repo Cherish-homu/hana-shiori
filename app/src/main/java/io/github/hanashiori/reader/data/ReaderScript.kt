@@ -21,7 +21,7 @@ internal fun readerScript(): String = """
   let imageRefreshTimer=null;
   let imageEvictionTimer=null;
   let windowMutation=false;
-  let modeChanging=false;
+  let modeChanging=true, layoutGeneration=0;
   let snapshotting=false;
   let navigating=false;
   let navigationToken=0;
@@ -287,8 +287,8 @@ internal fun readerScript(): String = """
   });
   window.Hana={
     setMode:function(mode){
+      layoutGeneration++;
       cancelDrag();
-      const saved=virtualized?{spine:last.chapter,fraction:last.spineFraction||0}:{percent:last.percent||0};
       modeChanging=true;
       const horizontal=mode==='horizontal';
       document.body.style.touchAction=horizontal&&window.Hana.direct?'pan-y pinch-zoom':'auto';
@@ -312,12 +312,6 @@ internal fun readerScript(): String = """
         document.body.style.removeProperty('overflow-y');
         document.body.style.removeProperty('display');
       }
-      window.scrollTo(0,0);document.body.scrollTo(0,0);
-      setTimeout(()=>{
-        if(virtualized)window.Hana.goPosition(saved.spine,saved.fraction);else window.Hana.goPercent(saved.percent);
-        refreshImages();
-        setTimeout(()=>{modeChanging=false;schedule();},100);
-      },100);
     },
     setStyle:function(fontPx,line,bg,fg,accent,fontFamily){
       const r=document.documentElement.style;
@@ -362,21 +356,45 @@ internal fun readerScript(): String = """
       const move=()=>{if(!rawGoPage(spine,page))return;refreshImages();};
       if(needsWindow)requestAnimationFrame(()=>requestAnimationFrame(move));else move();
     },
-    restoreStartPosition:async function(spine,page,spineFraction,globalFraction,requestId){
-      await new Promise(resolve=>setTimeout(resolve,220));
-      const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-      window.Hana.setStartPosition(spine,page,spineFraction,globalFraction);
-      await frames();
-      refreshImages();
-      const loading=Array.from(book.querySelectorAll('section.chapter img')).map(img=>{
-        if(img.complete)return Promise.resolve(img.decode?.()).catch(()=>{});
-        return new Promise(resolve=>{img.addEventListener('load',resolve,{once:true});img.addEventListener('error',resolve,{once:true});setTimeout(resolve,3000);});
-      });
-      await Promise.race([Promise.all([document.fonts.ready,...loading]),new Promise(resolve=>setTimeout(resolve,4000))]);
-      window.Hana.setStartPosition(spine,page,spineFraction,globalFraction);
-      await frames();
-      report();
-      try{HanaCapture.restored(requestId);}catch(e){}
+    restoreStartPosition: async function (spine, page, spineFraction, globalFraction, requestId) {
+      const generation = layoutGeneration;
+      const isStale = () => generation !== layoutGeneration;
+      const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+      try {
+        await frames();
+        if (isStale()) return;
+
+        window.Hana.setStartPosition(spine, page, spineFraction, globalFraction);
+        await frames();
+        if (isStale()) return;
+
+        refreshImages();
+        const loading = Array.from(book.querySelectorAll('section.chapter img')).map(img => {
+          if (img.complete) return Promise.resolve(img.decode?.()).catch(() => {});
+          return new Promise(resolve => {
+            img.addEventListener('load', resolve, {once: true});
+            img.addEventListener('error', resolve, {once: true});
+            setTimeout(resolve, 3000);
+          });
+        });
+
+        await Promise.race([
+          Promise.all([document.fonts.ready, ...loading]),
+          new Promise(resolve => setTimeout(resolve, 4000))
+        ]);
+        if (isStale()) return;
+
+        window.Hana.setStartPosition(spine, page, spineFraction, globalFraction);
+        await frames();
+        if (isStale()) return;
+
+        modeChanging = false;
+        report();
+        try { HanaCapture.restored(requestId); } catch (e) {}
+      } finally {
+        if (generation === layoutGeneration) modeChanging = false;
+      }
     },
     setStartPosition:function(spine,page,spineFraction,globalFraction){
       if(!virtualized){window.Hana.goPercent(globalFraction||0);return;}
