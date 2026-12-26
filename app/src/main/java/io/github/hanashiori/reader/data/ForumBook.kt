@@ -76,12 +76,14 @@ internal suspend fun buildForumBook(
             progress("$action · 第 $page 页" + (total?.let { " / 共 $it 页" } ?: ""))
             val url = "${FORUM}thread-$tid-$page-1.html"
             val parsed = saved ?: try {
-                val html = browserPage?.invoke(url) ?: fetch(url, source, false)
+                val html = retryForumRead("第 $page 页", progress) {
+                    browserPage?.invoke(url) ?: fetch(url, source, false)
+                }
                 parseThread(decodeForumPage(html), url)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val reason = if (e is java.io.IOException) "网络中断，请重试" else e.message
+                val reason = if (e is java.io.IOException) "网络中断，稍后可从断点继续" else e.message
                 error("第 $page 页：$reason")
             }
             if (page == 1 && parsed != resume || page > 1 && saved == null) resume = null
@@ -113,7 +115,9 @@ internal suspend fun buildForumBook(
                         progress("第 $page 页 · 正在下载第 ${images + missing + 1} 张图片")
                         val (data, ext, bounds) = try {
                             val cached = cache?.image(part.image)
-                            val data = cached ?: fetch(part.image, url, true)
+                            val data = cached ?: retryForumRead("第 $page 页 · 第 ${images + missing + 1} 张图", progress) {
+                                fetch(part.image, url, true)
+                            }
                             imageBytes += data.size
                             require(imageBytes <= 400L * 1024 * 1024) { "图片总大小超过 400 MB，可使用纯文字模式" }
                             val ext = when {

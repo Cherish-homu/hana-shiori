@@ -33,7 +33,10 @@ data class EpubSpineItem(
     val item: EpubItem,
     val properties: String,
     val index: Int,
-)
+    val alternatePaths: Set<String> = emptySet(),
+) {
+    fun matches(path: String) = item.path == path || path in alternatePaths
+}
 
 data class EpubTocEntry(
     val label: String,
@@ -53,6 +56,7 @@ data class EpubPackage(
     val spine: List<EpubSpineItem>,
     val toc: List<EpubTocEntry>,
     val chapterTitles: List<String>,
+    val declaredLayout: Boolean,
 )
 
 data class EpubInspection(
@@ -106,18 +110,20 @@ object EpubParser {
         )
     }
 
-    fun open(original: File, contentDir: File): EpubSource {
+    fun open(original: File, contentDir: File, simple: Boolean = false): EpubSource {
         ensureExtracted(original, contentDir)
-        return renderExtracted(contentDir, "${original.length()}:${original.lastModified()}")
+        return renderExtracted(contentDir, "${original.length()}:${original.lastModified()}", simple)
     }
 
-    fun openStream(input: () -> InputStream, stamp: String, contentDir: File): EpubSource {
+    fun openStream(input: () -> InputStream, stamp: String, contentDir: File, simple: Boolean = false): EpubSource {
         ensureExtractedStream(input, stamp, contentDir)
-        return renderExtracted(contentDir, stamp)
+        return renderExtracted(contentDir, stamp, simple)
     }
 
-    private fun renderExtracted(contentDir: File, sourceStamp: String): EpubSource {
-        val pkg = parsePackage(contentDir)
+    private fun renderExtracted(contentDir: File, sourceStamp: String, simple: Boolean): EpubSource {
+        val parsed = parsePackage(contentDir)
+        val complete = parsed.spine.all { it.item.readable && File(contentDir, it.item.path).isFile }
+        val pkg = if (simple || !complete) parsed.copy(fixedLayout = false) else parsed
         if (pkg.fixedLayout) {
             val pages = pkg.spine.mapIndexed { index, spine ->
                 checkInterrupted()
@@ -125,15 +131,19 @@ object EpubParser {
             }
             return EpubSource(pkg, contentDir, null, pages)
         }
-        forumComic(pkg, contentDir)?.let { return it }
-        imageBookPages(pkg, contentDir)?.let { pages ->
-            return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
+        if (!simple && complete) {
+            forumComic(pkg, contentDir)?.let { return it }
+            // A mixed spine already has layout instructions. Do not let an image
+            // majority override an explicit reflowable chapter.
+            if (!pkg.declaredLayout) imageBookPages(pkg, contentDir)?.let { pages ->
+                return EpubSource(pkg.copy(fixedLayout = true), contentDir, null, pages)
+            }
         }
-        val stamp = "r17-mixed-1:$sourceStamp"
+        val stamp = "r19-flow-1:$simple:$sourceStamp"
         val generated = File(contentDir, ".hana-render-stamp")
         val cached = File(contentDir, "hana-reader.html")
         val html = if (cached.isFile && generated.isFile && generated.readText() == stamp) cached
-            else buildReflowHtml(pkg, contentDir).also { generated.writeText(stamp) }
+            else buildReflowHtml(pkg, contentDir, simple).also { generated.writeText(stamp) }
         return EpubSource(pkg, contentDir, html, emptyList())
     }
 
@@ -156,7 +166,8 @@ object EpubParser {
                 images++
                 visualPage = true
             } else {
-                val body = Jsoup.parse(File(contentDir, spine.item.path), null, "").body()
+                if (spine.item.raster) return null
+                val body = chapterDocument(contentDir, spine.item).body()
                 // A numeric viewport can also be present on long prose chapters.
                 val visual = body.selectFirst("img,svg,video,table") != null
                 val text = body.text()
@@ -294,12 +305,14 @@ object EpubParser {
         val opf = parseXml(opfFile)
         val opfDir = opfPath.substringBeforeLast('/', "")
         val items = linkedMapOf<String, EpubItem>()
+        val fallbacks = mutableMapOf<String, String>()
         opf.select("manifest > item, manifest item").forEach { element ->
             val id = element.attr("id")
             val href = element.attr("href")
             if (id.isBlank() || href.isBlank()) return@forEach
             val path = resolvePath(opfDir, href.substringBefore('#').substringBefore('?'))
             val mediaType = element.attr("media-type")
+            if (element.hasAttr("fallback")) fallbacks[id] = element.attr("fallback").trim()
             items[id] = EpubItem(
                 id = id,
                 href = href,
@@ -312,11 +325,25 @@ object EpubParser {
         val spine = mutableListOf<EpubSpineItem>()
         spineElement.select("itemref").forEach { ref ->
             val id = ref.attr("idref")
-            items[id]?.let {
-                spine += EpubSpineItem(it, ref.attr("properties"), spine.size)
+            // Keep the original spine ordinal even when the preferred resource is missing.
+            val seen = mutableSetOf<String>()
+            val paths = mutableSetOf<String>()
+            var candidate = id
+            var selected: EpubItem? = null
+            while (seen.add(candidate)) {
+                val item = items[candidate] ?: break
+                paths.add(item.path)
+                if (item.readable && File(contentDir, item.path).isFile) {
+                    selected = item
+                    break
+                }
+                candidate = fallbacks[candidate] ?: break
             }
+            val chosen = selected ?: items[id] ?: EpubItem(id, "", "", "", "")
+            paths.remove(chosen.path)
+            spine += EpubSpineItem(chosen, ref.attr("properties"), spine.size, paths)
         }
-        if (spine.isEmpty()) throw BookImportException("EPUB 的页序为空")
+        if (spine.none { it.item.path.isNotBlank() }) throw BookImportException("EPUB 的页序为空")
         val metadata = opf.selectFirst("metadata")
         val title = text(metadata, "dc:title").ifBlank {
             text(metadata, "title").ifBlank { File(opfPath).parentFile?.name.orEmpty() }
@@ -372,6 +399,10 @@ object EpubParser {
             spine = spine,
             toc = toc,
             chapterTitles = titles,
+            declaredLayout = layoutValue?.trim() in setOf("pre-paginated", "reflowable") || appleFixed ||
+                spine.any { ref -> ref.properties.lowercase().split(Regex("""\s+""")).any {
+                    it == "rendition:layout-reflowable" || it == "rendition:layout-pre-paginated"
+                } },
         )
     }
 
@@ -460,7 +491,7 @@ object EpubParser {
         if (href.isBlank() || Uri.parse(href).scheme != null || href.startsWith("//")) return
         val relative = href.substringBefore('#').substringBefore('?')
         val path = if (relative.isBlank()) sourcePath else resolvePath(sourcePath.substringBeforeLast('/', ""), relative)
-        val index = spine.indexOfFirst { it.item.path == path }
+        val index = spine.indexOfFirst { it.matches(path) }
         if (index >= 0) {
             val label = repairMojibake(rawLabel).ifBlank { "第 ${index + 1} 章" }
             out += EpubTocEntry(label, index, href)
@@ -480,42 +511,70 @@ object EpubParser {
         } else value.trim()
     }
 
+    private val rasterTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp")
+    private val rasterExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "avif", "bmp")
+    private val documentTypes = setOf("application/xhtml+xml", "text/html", "image/svg+xml", "application/x-dtbook+xml")
+    private val documentExtensions = setOf("xhtml", "html", "htm", "xht", "svg", "xml")
+
+    private val EpubItem.raster: Boolean
+        get() = mediaType.lowercase() in rasterTypes || path.substringAfterLast('.', "").lowercase() in rasterExtensions
+
+    private val EpubItem.readable: Boolean
+        get() = raster || mediaType.lowercase() in documentTypes || path.substringAfterLast('.', "").lowercase() in documentExtensions
+
+    private fun chapterDocument(dir: File, item: EpubItem): Document {
+        val file = File(dir, item.path)
+        if (!file.isFile || !item.readable) {
+            return Document.createShell("").apply {
+                body().appendElement("p").text(if (!file.isFile) "本节文件缺失，可继续阅读下一节。" else "本节格式暂不支持，可继续阅读下一节。")
+            }
+        }
+        if (item.raster) {
+            return Document.createShell("").apply {
+                body().appendElement("img").attr("src", Uri.encode(file.name))
+            }
+        }
+        val doc = Jsoup.parse(file, null, "")
+        // XML namespace prefixes are aliases, not part of XHTML tag names.
+        val root = doc.body().children().firstOrNull { it.tagName().endsWith(":html") } ?: return doc
+        val prefix = root.tagName().substringBefore(':') + ":"
+        if (root.attr("xmlns:" + prefix.dropLast(1)) != "http://www.w3.org/1999/xhtml") return doc
+        root.allElements.filter { it.tagName().startsWith(prefix) }.forEach { it.tagName(it.tagName().removePrefix(prefix)) }
+        return Jsoup.parse(root.outerHtml())
+    }
+
     private fun fixedPage(
         pkg: EpubPackage,
         contentDir: File,
         spine: EpubSpineItem,
         index: Int,
     ): FixedPage {
-        val file = File(contentDir, spine.item.path)
         var simpleImage: File? = null
         var aspect = 2f / 3f
         var viewportWidth = 0
         var viewportHeight = 0
         runCatching {
-            val doc = Jsoup.parse(file, null, "")
+            val doc = chapterDocument(contentDir, spine.item)
             val viewport = doc.selectFirst("meta[name=viewport]")?.attr("content").orEmpty()
             Regex("(?i)width[ ]*=[ ]*([0-9]+)").find(viewport)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?.let { viewportWidth = it }
             Regex("(?i)height[ ]*=[ ]*([0-9]+)").find(viewport)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?.let { viewportHeight = it }
             val body = doc.body() ?: return@runCatching
-            val textOnly = body.clone().also { clone ->
-                clone.select("svg title, svg desc, svg metadata, title").remove()
-            }.text().trim()
+            val dimensions = ImageDimensions()
             var imageFile: File? = null
             // Share the conservative SVG checks with reflow normalization: do
             // not discard crops, overlays or vector content in fixed books.
-            if (textOnly.isEmpty() && body.select("a[href]").isEmpty() && normalizeSingleImagePage(body, spine.item.path.substringBeforeLast('/', ""), contentDir)) {
+            if (body.select("a[href]").isEmpty() && normalizeSingleImagePage(body, spine.item.path.substringBeforeLast('/', ""), contentDir, dimensions)) {
                 val src = body.selectFirst("img.hana-page-image")?.attr("src") ?: return@runCatching
                 imageFile = File(contentDir, resolvePath(spine.item.path.substringBeforeLast('/', ""), src.substringBefore('?').substringBefore('#')))
             }
             val image = imageFile
             if (image != null && image.isFile) {
                 simpleImage = image
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(image.absolutePath, bounds)
-                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                    aspect = bounds.outWidth.toFloat() / bounds.outHeight
+                val bounds = dimensions[image]
+                if (bounds.width > 0 && bounds.height > 0) {
+                    aspect = bounds.width.toFloat() / bounds.height
                 }
             }
         }
@@ -546,17 +605,27 @@ object EpubParser {
         return null
     }
 
-    private fun buildReflowHtml(pkg: EpubPackage, contentDir: File): File {
+    private fun buildReflowHtml(pkg: EpubPackage, contentDir: File, simple: Boolean): File {
         val scopedStyles = StringBuilder()
         val sections = StringBuilder()
         val seenStyles = mutableSetOf<String>()
+        val dimensions = ImageDimensions()
+        val rewrittenStyles = mutableMapOf<String, String>()
         val noteDocuments = mutableMapOf<String, Document>()
         pkg.spine.forEachIndexed { index, spine ->
             checkInterrupted()
-            val file = File(contentDir, spine.item.path)
-            if (!file.isFile) return@forEachIndexed
-            val doc = runCatching { Jsoup.parse(file, null, "") }.getOrNull()
-                ?: return@forEachIndexed
+            val doc = try {
+                chapterDocument(contentDir, spine.item)
+            } catch (_: java.io.IOException) {
+                checkInterrupted()
+                Document.createShell("").apply { body().appendElement("p").text("本节无法读取，可继续阅读下一节。") }
+            }
+            if (simple) {
+                doc.select("link[rel~=(?i)stylesheet], style").filterNot { it.closest("svg") != null }.forEach { it.remove() }
+                doc.select("[style], [width], [height]").forEach { node ->
+                    if (node.closest("svg, math") == null) node.removeAttr("style").removeAttr("width").removeAttr("height")
+                }
+            }
             doc.select("link[rel~=(?i)stylesheet][href]").forEach { link ->
                 val href = link.attr("href")
                 if (!href.startsWith("data:") && !href.startsWith("http")) {
@@ -564,24 +633,34 @@ object EpubParser {
                     val cssFile = File(contentDir, path)
                     val key = "$index|$path"
                     if (cssFile.isFile && seenStyles.add(key)) {
-                        val css = cssFile.readText(Charsets.UTF_8)
-                        scopedStyles.append(scopeCss(rewriteCssUrls(css, path.substringBeforeLast('/', "")), index))
+                        val css = rewrittenStyles.getOrPut(path) {
+                            rewriteCssUrls(cssFile.readText(Charsets.UTF_8), path.substringBeforeLast('/', ""))
+                        }
+                        scopedStyles.append(scopeCss(css, index))
                     }
                 }
             }
-            doc.select("style").forEach { style ->
+            doc.select("style").filterNot { it.closest("svg") != null }.forEach { style ->
                 val css = rewriteCssUrls(style.data(), spine.item.path.substringBeforeLast('/', ""))
                 if (css.isNotBlank()) scopedStyles.append(scopeCss(css, index))
             }
-            val body = doc.body() ?: return@forEachIndexed
-            body.select("script,iframe,object,embed,noscript").remove()
+            val body = doc.body()
+            body.select("script,iframe,embed,noscript").remove()
+            body.select("object").forEach { obj ->
+                if (obj.attr("type").startsWith("image/") && obj.hasAttr("data") && obj.selectFirst("img") == null &&
+                    File(contentDir, resolvePath(spine.item.path.substringBeforeLast('/', ""), obj.attr("data"))).isFile) {
+                    obj.replaceWith(Element("img").attr("src", obj.attr("data")).attr("alt", obj.text()))
+                } else obj.unwrap()
+            }
             body.allElements.forEach { element ->
                 element.attributes().asList().forEach { attr ->
                     if (attr.key.startsWith("on", ignoreCase = true)) element.removeAttr(attr.key)
                 }
             }
             val baseDir = spine.item.path.substringBeforeLast('/', "")
-            val imageOnlyPage = normalizeSingleImagePage(body, baseDir, contentDir)
+            val anchors = if (body.select("svg, img").size != 1) emptyList() else
+                body.select("[id], a[name]").flatMap { listOf(it.id(), it.attr("name")) }.filter { it.isNotEmpty() }.distinct()
+            val imageOnlyPage = normalizeSingleImagePage(body, baseDir, contentDir, dimensions)
             if (imageOnlyPage) {
                 // Calibre EPUBs commonly wrap a full-page SVG in a plain div.
                 // In WebView's multicolumn layout that wrapper can collapse to
@@ -593,6 +672,12 @@ object EpubParser {
                     val imageLink = pageImage.closest("a[href]")?.clone()?.empty()
                     pageImage.remove()
                     body.empty()
+                    // Preserve fragment targets that lived on removed SVG and div wrappers.
+                    val aliases = anchors.filterNot { it == pageImage.id() || it == imageLink?.id() || it == body.id() }
+                    for (id in aliases) {
+                        if (pageImage.id().isEmpty()) pageImage.attr("id", id)
+                        else body.appendElement("span").attr("id", id).attr("style", "position:absolute;width:0;height:0")
+                    }
                     if (imageLink != null) body.appendChild(imageLink.appendChild(pageImage))
                     else body.appendChild(pageImage)
                 }
@@ -603,7 +688,7 @@ object EpubParser {
                 if (uri.scheme == null && !href.startsWith("//")) {
                     val pathPart = href.substringBefore('#').substringBefore('?')
                     val path = if (pathPart.isBlank()) spine.item.path else resolvePath(baseDir, pathPart)
-                    val target = pkg.spine.indexOfFirst { it.item.path == path }
+                    val target = pkg.spine.indexOfFirst { it.matches(path) }
                     val fragment = Uri.decode(href.substringAfter('#', ""))
                     if (target >= 0) {
                         a.attr("data-hana-spine", target.toString()).attr("data-hana-fragment", fragment)
@@ -621,7 +706,7 @@ object EpubParser {
                     }
                 }
             }
-            rewriteResources(body, baseDir, contentDir)
+            rewriteResources(body, baseDir, contentDir, dimensions)
             val title = pkg.chapterTitles.getOrElse(index) { "" }
             val section = Element("section")
                 .addClass("chapter")
@@ -629,7 +714,12 @@ object EpubParser {
                 .attr("data-spine", index.toString())
                 .attr("data-title", title)
             if (imageOnlyPage) section.addClass("hana-page-only")
-            section.append(body.html())
+            for (attr in listOf("lang", "dir")) {
+                val value = body.attr(attr).ifBlank { doc.selectFirst("html")?.attr(attr).orEmpty() }
+                if (value.isNotBlank()) section.attr(attr, value)
+            }
+            if (body.hasAttr("id")) section.attr("data-hana-body-id", body.id())
+            section.appendChildren(body.childNodes().toList())
             val template = Element("template")
                 .addClass("hana-chapter-template")
                 .attr("data-spine", index.toString())
@@ -691,6 +781,7 @@ blockquote { margin:1em 0; padding:.4em 1em; border-left:4px solid var(--accent)
 <body class="vertical">
 <div id="book">$sections</div>
 <script>
+${ILLUSTRATION_FLOW}
 ${readerScript()}
 </script>
 </body></html>"""
@@ -706,18 +797,21 @@ ${readerScript()}
      * can keep the image's intrinsic ratio. SVGs with text, vectors, overlays,
      * crops, or a different viewBox are left intact.
      */
-    private fun normalizeSingleImagePage(body: Element, baseDir: String, contentDir: File): Boolean {
-        val text = body.clone().also { clone ->
-            clone.select("svg title, svg desc, svg metadata, title").remove()
-        }.text().trim()
-        if (text.isNotEmpty()) return false
+    private fun normalizeSingleImagePage(
+        body: Element, baseDir: String, contentDir: File, dimensions: ImageDimensions,
+    ): Boolean {
+        if (body.selectFirst("img, svg") == null) return false
+        val metadata = "svg title, svg desc, svg metadata, title"
+        val textRoot = if (body.selectFirst(metadata) == null) body
+            else body.clone().also { it.select(metadata).remove() }
+        if (textRoot.text().isNotBlank()) return false
 
         val svgs = body.select("svg")
         val existingImages = body.select("img")
         if (svgs.isEmpty() && existingImages.size == 1) {
             val img = existingImages.first() ?: return false
             val src = img.attr("src").substringBefore('?').substringBefore('#')
-            if (!isImageAspectCompatible(src, baseDir, contentDir, null)) return false
+            if (!isImageAspectCompatible(src, baseDir, contentDir, dimensions, null)) return false
             img.addClass("hana-page-image")
             return true
         }
@@ -745,7 +839,7 @@ ${readerScript()}
         if (kotlin.math.abs(x) > 0.5f || kotlin.math.abs(y) > 0.5f ||
             kotlin.math.abs(imageWidth - viewWidth) > 0.5f || kotlin.math.abs(imageHeight - viewHeight) > 0.5f
         ) return false
-        if (!isImageAspectCompatible(href, baseDir, contentDir, viewWidth / viewHeight)) return false
+        if (!isImageAspectCompatible(href, baseDir, contentDir, dimensions, viewWidth / viewHeight)) return false
 
         val replacement = Element("img")
             .attr("src", image.attr("xlink:href").ifBlank { image.attr("href") })
@@ -755,47 +849,60 @@ ${readerScript()}
         return true
     }
 
+    // One render pass only. Keep dimensions, never decoded pixel buffers.
+    private class ImageDimensions {
+        private val cache = mutableMapOf<File, android.util.Size>()
+
+        operator fun get(file: File): android.util.Size = cache.getOrPut(file) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+            android.util.Size(options.outWidth, options.outHeight)
+        }
+    }
+
     private fun isImageAspectCompatible(
         href: String,
         baseDir: String,
         contentDir: File,
+        dimensions: ImageDimensions,
         expectedAspect: Float?,
     ): Boolean {
         if (href.isBlank() || href.startsWith("data:") || href.startsWith("http://") || href.startsWith("https://")) return false
         val path = resolvePath(baseDir, href)
         val file = File(contentDir, path)
         if (!file.isFile) return false
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
-        val actualAspect = bounds.outWidth.toFloat() / bounds.outHeight
+        val bounds = dimensions[file]
+        if (bounds.width <= 0 || bounds.height <= 0) return false
+        val actualAspect = bounds.width.toFloat() / bounds.height
         return expectedAspect == null || kotlin.math.abs(actualAspect - expectedAspect) / expectedAspect < 0.015f
     }
 
-    private fun rewriteResources(root: Element, baseDir: String, contentDir: File) {
+    private fun rewriteResources(root: Element, baseDir: String, contentDir: File, dimensions: ImageDimensions) {
         root.select("img[src]").forEach { img ->
             val src = img.attr("src")
             if (src.isBlank() || src.startsWith("data:")) return@forEach
             val path = resolvePath(baseDir, src.substringBefore('?').substringBefore('#'))
             val imageFile = File(contentDir, path)
             if (imageFile.isFile) {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
-                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val bounds = dimensions[imageFile]
+                if (bounds.width > 0 && bounds.height > 0) {
                     img.attr("data-hana-src", assetUrl(path))
+                    if (bounds.width >= 2048 && imageFile.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp")) {
+                        img.attr("data-hana-preview", ASSET_HOST + PREVIEW_PATH)
+                    }
                     // Preserve the real intrinsic dimensions even under an
                     // author's width:auto CSS. A 1px GIF collapses cover pages.
                     val placeholder = "data:image/svg+xml," + Uri.encode(
-                        "<svg xmlns='http://www.w3.org/2000/svg' width='${bounds.outWidth}' height='${bounds.outHeight}'/>",
+                        "<svg xmlns='http://www.w3.org/2000/svg' width='${bounds.width}' height='${bounds.height}'/>",
                     )
                     img.attr("data-hana-placeholder", placeholder)
                     img.attr("src", placeholder)
-                    img.attr("width", bounds.outWidth.toString())
-                    img.attr("height", bounds.outHeight.toString())
+                    img.attr("width", bounds.width.toString())
+                    img.attr("height", bounds.height.toString())
                     img.attr("loading", "lazy")
                     img.attr("decoding", "async")
-                    if (bounds.outWidth > 240 && bounds.outHeight > 240) img.addClass("hana-illustration")
-                    img.attr("style", (img.attr("style").trimEnd(';') + ";aspect-ratio:${bounds.outWidth}/${bounds.outHeight};--hana-image-width:${bounds.outWidth}px;").trimStart(';'))
+                    if (bounds.width > 240 && bounds.height > 240) img.addClass("hana-illustration")
+                    img.attr("style", (img.attr("style").trimEnd(';') + ";aspect-ratio:${bounds.width}/${bounds.height};--hana-image-width:${bounds.width}px;").trimStart(';'))
                 } else {
                     img.attr("src", assetUrl(path))
                     img.attr("loading", "lazy")

@@ -11,17 +11,30 @@ import org.jsoup.Jsoup
 
 /** Local corpus runner. No test books are packaged in either APK. */
 class LibraryRegressionRunner : Instrumentation() {
+    private var readium = false
+    private var reader = false
+    private var simple = false
     private var recognition = false
     private var forum = false
     private var seedShelf = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        simple = arguments?.getString("simple") == "true"
+        readium = arguments?.getString("readium") == "true"
+        reader = arguments?.getString("reader") == "true"
         recognition = arguments?.getString("recognition") == "true"
         forum = arguments?.getString("forum") == "true"
         seedShelf = arguments?.getString("seedShelf") == "true"
         start()
     }
     override fun onStart() {
+        if (readium || reader) {
+            val result = runCatching { if (readium) checkReadium() else checkReaderScroll(simple) }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
+                putString("stream", result.getOrElse { it.stackTraceToString() })
+            })
+            return
+        }
         if (recognition) {
             val result = runCatching { recognitionChecks(targetContext) }
             finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {

@@ -62,7 +62,7 @@ class LibraryRepository(private val context: Context) {
     fun bookDir(book: Book): File = File(booksRoot, book.id).also { require(it.canonicalFile.parentFile == booksRoot.canonicalFile) }
     fun originalFile(book: Book): File = File(root, book.storedFile)
     fun coverFile(book: Book): File? =
-        book.coverFile?.let { File(root, it) }?.takeIf { it.isFile && it.length() > 0 }
+        book.coverFile?.let { File(root, it) } // Coil handles missing or empty covers off the UI thread.
 
     fun addBook(book: Book) = synchronized(lock) {
         val snapshot = load()

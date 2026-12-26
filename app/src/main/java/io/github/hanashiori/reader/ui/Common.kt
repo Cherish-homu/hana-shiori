@@ -30,13 +30,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import io.github.hanashiori.reader.data.Book
 import java.io.File
@@ -51,33 +54,31 @@ fun CoverImage(
     contentScale: ContentScale = ContentScale.Crop,
 ) {
     val shape = RoundedCornerShape(radius.dp)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(Lavender),
-    ) {
-        if (file != null) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(file).crossfade(false).build(),
-                contentDescription = "《$title》封面",
-                contentScale = contentScale,
-                modifier = Modifier.fillMaxSize(),
-                loading = { ColorPainter(Lavender) },
-                error = {
-                    Box(
-                        Modifier.fillMaxSize().background(Lavender),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = LavenderDeep)
-                    }
-                },
-            )
-        } else {
-            Box(Modifier.fillMaxSize().background(Lavender), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = LavenderDeep)
-            }
+    var failed by remember(file) { androidx.compose.runtime.mutableStateOf(false) }
+    if (file == null || failed) {
+        Box(modifier.background(Lavender, shape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.AutoStories, contentDescription = null, tint = LavenderDeep)
         }
+        return
     }
+    val context = LocalContext.current
+    // Import stores immutable covers under a unique book ID. Reuse the same cache
+    // entry across scroll direction changes without checking file timestamps.
+    val request = remember(context, file) {
+        ImageRequest.Builder(context).data(file)
+            .memoryCacheKey("shelf:" + file.absolutePath)
+            .crossfade(false)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = "《$title》封面",
+        contentScale = contentScale,
+        modifier = modifier.clip(shape),
+        clipToBounds = false, // The rounded outline already clips the crop.
+        placeholder = remember { ColorPainter(Lavender) },
+        onError = { failed = true },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -92,7 +93,6 @@ fun BookCard(
 ) {
     Column(
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(bottom = 4.dp),
     ) {
@@ -138,7 +138,6 @@ fun SeriesCard(
 ) {
     Column(
         modifier = modifier
-            .clip(MaterialTheme.shapes.medium)
             .combinedClickable(onClick = onClick)
             .padding(bottom = 4.dp),
     ) {
@@ -151,15 +150,13 @@ fun SeriesCard(
                 Modifier
                     .fillMaxSize()
                     .padding(start = 10.dp, top = 8.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Mint),
+                    .background(Mint, RoundedCornerShape(9.dp)),
             )
             Box(
                 Modifier
                     .fillMaxSize()
                     .padding(start = 5.dp, top = 4.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Peach),
+                    .background(Peach, RoundedCornerShape(9.dp)),
             )
             CoverImage(
                 file = cover,
@@ -172,8 +169,7 @@ fun SeriesCard(
                 Modifier
                     .align(Alignment.BottomEnd)
                     .padding(9.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Ink.copy(alpha = 0.82f))
+                    .background(Ink.copy(alpha = 0.82f), RoundedCornerShape(10.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Text("$count 卷", color = Color.White, style = MaterialTheme.typography.labelMedium)

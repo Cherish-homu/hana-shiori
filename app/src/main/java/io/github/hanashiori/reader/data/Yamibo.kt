@@ -174,6 +174,15 @@ internal class ForumClient(private val cookie: (String) -> String?, private val 
             conn.setRequestProperty("Referer", referer)
             cookie(url)?.let { conn.setRequestProperty("Cookie", it) }
             val status = conn.responseCode
+            if (status in listOf(408, 500, 502, 503, 504)) {
+                val header = conn.getHeaderField("Retry-After")
+                val waitSeconds = header?.toLongOrNull() ?: header?.let {
+                    val date = conn.getHeaderFieldDate("Retry-After", -1)
+                    if (date < 0) Long.MAX_VALUE else ((date - System.currentTimeMillis()) / 1000 + 1).coerceAtLeast(0)
+                }
+                throw TemporaryForumError(waitSeconds)
+            }
+            if (status == 429) error("论坛限制了请求频率，请稍后从断点继续")
             if (status != 200) {
                 if (image && status in listOf(403, 404, 410)) throw UnavailableImage("图片不可用（HTTP $status）")
                 val resource = if (image) "图片" else "帖子"

@@ -50,6 +50,8 @@ import io.github.hanashiori.reader.data.ASSETS_PATH
 import io.github.hanashiori.reader.data.ASSET_HOST
 import io.github.hanashiori.reader.data.BOOK_ASSET_PATH
 import io.github.hanashiori.reader.data.EpubParser
+import io.github.hanashiori.reader.data.PREVIEW_PATH
+import io.github.hanashiori.reader.data.ReaderPreviews
 import io.github.hanashiori.reader.data.ReaderSettings
 import io.github.hanashiori.reader.data.ReaderFont
 import io.github.hanashiori.reader.data.ReaderTheme
@@ -217,6 +219,7 @@ fun TextReaderView(
     val customFontsDirectory = remember(context) { File(context.filesDir, "fonts").apply { mkdirs() } }
     val loader = remember(contentDir) {
         WebViewAssetLoader.Builder()
+            .addPathHandler(PREVIEW_PATH, ReaderPreviews(context, contentDir))
             .addPathHandler(BOOK_ASSET_PATH, WebViewAssetLoader.InternalStoragePathHandler(context, contentDir))
             .addPathHandler(ASSETS_PATH, WebViewAssetLoader.AssetsPathHandler(context))
             .addPathHandler("/custom-fonts/", WebViewAssetLoader.InternalStoragePathHandler(context, customFontsDirectory))
@@ -489,6 +492,8 @@ fun TextReaderView(
         rightToLeft,
     ) {
         if (!ready || !useCurl) return@LaunchedEffect
+        var previousPage = -1
+        var direction = 1
         snapshotFlow { Triple(if (curlReady && !navigationPending) currentPosition.page else -1, curlPageCount, layoutKey) to snapshotAttempt }
             .distinctUntilChanged()
             .collectLatest { (request, _) ->
@@ -496,15 +501,25 @@ fun TextReaderView(
                 if (requestedPage < 0) return@collectLatest
                 captureJob[0] = currentCoroutineContext().job
                 val page = requestedPage.coerceIn(0, curlPageCount - 1)
-                val keep = (page - 1)..(page + 1)
+                if (page != previousPage) direction = if (page < previousPage) -1 else 1
+                previousPage = page
+                val view = handle.webView ?: return@collectLatest
+                val bytesPerPage = view.width.toLong() * view.height * 4
+                val keep = curlSnapshotPages(page, curlPageCount, direction, bytesPerPage, Runtime.getRuntime().maxMemory())
+                val wanted = keep.filter { abs(it - page) <= 1 }
                 snapshots.keys.filter { it !in keep }.forEach { snapshots.remove(it); snapshotLinks.remove(it) }
-                val wanted = listOf(page, page + 1, page - 1)
-                    .filter { it in 0 until curlPageCount }
-                    .distinct()
+                val missing = keep.filterNot { it in snapshots }
+                if (missing.isEmpty()) {
+                    snapshotFailures = 0
+                    return@collectLatest
+                }
                 try {
                     snapshotBusy = true
                     handle.beginCurlSnapshotBatch()
-                    wanted.forEach { index ->
+                    missing.forEach { index ->
+                        if (index !in wanted && (pointerPressed || curlGestureActive || wanted.any { it !in snapshots })) {
+                            return@forEach
+                        }
                         if (index !in snapshots) {
                             val bitmap = withTimeoutOrNull(2500) {
                                 suspendCancellableCoroutine<Bitmap?> { continuation ->

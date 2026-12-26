@@ -5,7 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -69,7 +69,7 @@ import io.github.hanashiori.reader.ui.ReaderScreen
 import io.github.hanashiori.reader.ui.SeriesScreen
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val vm: ReaderViewModel by viewModels()
     internal var readerVolumeKeyHandler: ((Int) -> Unit)? = null
     private val consumedVolumeKeys = mutableSetOf<Int>()
@@ -95,8 +95,25 @@ class MainActivity : ComponentActivity() {
         if (!hasFocus) consumedVolumeKeys.clear()
     }
 
+    // Configure Readium's XML-inflated WebViews before their first loadUrl.
+    override fun onCreateView(parent: android.view.View?, name: String, context: android.content.Context,
+                              attrs: android.util.AttributeSet): android.view.View? {
+        if (name.startsWith("org.readium.r2.navigator.") && name.endsWith("WebView")) {
+            val view = layoutInflater.createView(name, null, attrs) as android.webkit.WebView
+            view.settings.blockNetworkLoads = true
+            view.settings.allowFileAccess = false
+            view.settings.allowContentAccess = false
+            return view
+        }
+        return super.onCreateView(parent, name, context, attrs)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        supportFragmentManager.fragmentFactory = org.readium.r2.navigator.epub.EpubNavigatorFragment.createDummyFactory()
         super.onCreate(savedInstanceState)
+        supportFragmentManager.findFragmentByTag("hana-readium")?.let {
+            supportFragmentManager.beginTransaction().remove(it).commitNow()
+        }
         android.webkit.WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT

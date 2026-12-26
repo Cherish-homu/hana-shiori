@@ -1,16 +1,27 @@
 # 花栞（Hana Shiori）
 
+[项目地图与阅读器架构](ARCHITECTURE.md) · [开发与回归](CONTRIBUTING.md)
+
+在阅读设置的「本书排版」中可按书切换花栞、Readium 和简化排版。
+
 <img src="icon-512.png" width="96" height="96" alt="花栞图标">
 
-[下载 0.1.18 测试版 APK](https://github.com/Cherish-homu/hana-shiori/releases/download/v0.1.18/Hana-Shiori-0.1.18.apk) · [测试版说明](https://github.com/Cherish-homu/hana-shiori/releases/tag/v0.1.18) · [最新稳定版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
+[下载 0.1.18 阅读器 v7 测试版 APK](https://github.com/Cherish-homu/hana-shiori/releases/download/v0.1.18-reader-v7/Hana-Shiori-0.1.18-reader-v7-release.apk) · [测试版说明](https://github.com/Cherish-homu/hana-shiori/releases/tag/v0.1.18-reader-v7) · [最新稳定版](https://github.com/Cherish-homu/hana-shiori/releases/latest) · [构建状态](https://github.com/Cherish-homu/hana-shiori/actions/workflows/android.yml) · [开发与更新](CONTRIBUTING.md)
 
 一款支持本地离线阅读与百合会帖子导入的开源简体中文 Android 漫画与小说阅读器。支持 EPUB 漫画与小说、PDF、DOCX、TXT、系列分卷及原文件分享。
 
-- 当前测试版为 `0.1.18`（versionCode 20）
+- 当前测试版为 `0.1.18-reader-v7`（应用内版本 0.1.18，versionCode 20）
 - 包名：`io.github.hanashiori.reader`
 - 最低系统：Android 8.0（API 26）
 - 新增 INTERNET 权限，用于百合会站内浏览、登录和导入。阅读书籍的 WebView 禁用网络加载。
 - 许可证：GPL-3.0-or-later（源码见本目录）
+
+## 0.1.18 阅读器 v7
+
+- 增加 Readium 阅读模式，保留花栞默认排版。修复部分插图覆盖正文和目录锚点丢失的问题。
+- 改进大图预览、混排章节滚动和书架封面缓存。书架、最近阅读、系列分别保留滚动位置。
+- 论坛导入遇到临时网络错误时自动重试，保留断点续爬。
+- 本次提供非调试 APK，与原 0.1.18 使用相同的应用版本号。安装前请核对文件名和发布页提供的 SHA-256。仅同签名版本可覆盖安装，签名冲突时请保留原应用和书库。
 
 ## 0.1.18 · EPUB 目录和版式识别
 

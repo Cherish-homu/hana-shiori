@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,7 +147,14 @@ fun ReaderScreen(
         return
     }
 
-    var loadState by remember(book.id) { mutableStateOf<ReaderLoadState>(ReaderLoadState.Loading) }
+    val layoutPrefs = remember(context) { context.getSharedPreferences("epub-layout", 0) }
+    var simple by remember(book.id) {
+        mutableStateOf(book.format == BookFormat.EPUB && layoutPrefs.getBoolean(book.id, false))
+    }
+    var readium by remember(book.id) {
+        mutableStateOf(book.format == BookFormat.EPUB && layoutPrefs.getBoolean("readium-" + book.id, false))
+    }
+    var loadState by remember(book.id, simple, readium) { mutableStateOf<ReaderLoadState>(ReaderLoadState.Loading) }
     fun legacyPage(page: Int, spine: Int, fraction: Float) =
         book.format == io.github.hanashiori.reader.data.BookFormat.EPUB &&
             io.github.hanashiori.reader.data.wasFixedPage(book.pageCount, page, spine, fraction)
@@ -157,7 +166,7 @@ fun ReaderScreen(
     var showSettings by rememberSaveable(book.id) { mutableStateOf(false) }
     var jumpRequest by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    val textHandle = remember(book.id) { TextReaderHandle() }
+    val textHandle = remember(book.id, simple, readium) { TextReaderHandle() }
     val settings = vm.readerSettings
 
     ImmersiveReading()
@@ -166,9 +175,19 @@ fun ReaderScreen(
         onBack()
     }
 
-    LaunchedEffect(book.id) {
+    fun changeLayout(enabled: Boolean, useReadium: Boolean) {
+        showSettings = false
+        toolbarVisible = false
+        jumpRequest = null
+        layoutPrefs.edit().putBoolean(book.id, enabled).putBoolean("readium-" + book.id, useReadium).apply()
+        readium = useReadium
+        simple = enabled
+    }
+
+    LaunchedEffect(book.id, simple, readium) {
         val loaded = runCatching {
-            loadDocument(book, vm.originalFile(book), context)
+            if (readium) openReadium(context, book, vm.originalFile(book))
+            else loadDocument(book, vm.originalFile(book), context, simple)
         }
         loadState = loaded.fold(
             onSuccess = { ReaderLoadState.Ready(it) },
@@ -218,11 +237,18 @@ fun ReaderScreen(
                 Spacer(Modifier.height(10.dp))
                 Text(state.message, color = InkMuted, style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(20.dp))
+                if (book.format == BookFormat.EPUB) {
+                    if (!readium) Button(onClick = { changeLayout(false, true) }) { Text("用 Readium 打开") }
+                    Button(onClick = { changeLayout(!simple && !readium, false) }) {
+                        Text(if (simple || readium) "恢复花栞排版" else "尝试简化排版")
+                    }
+                }
                 Button(onClick = onBack) { Text("返回书架") }
             }
         }
         is ReaderLoadState.Ready -> {
             val doc = state.doc
+            val controls = remember(doc) { (doc as? LoadedDocument.Text)?.publication?.let { ReadiumControls(it) } }
             val pageMode = doc !is LoadedDocument.Text
             val totalPages = when (doc) {
                 is LoadedDocument.Fixed -> doc.source.pages.size
@@ -272,19 +298,7 @@ fun ReaderScreen(
                 Box(readingViewport) {
                 if (!pageMode) {
                     val text = doc as LoadedDocument.Text
-                    TextReaderView(
-                        contentDir = text.contentDir,
-                        settings = settings,
-                        initialFraction = position.fraction,
-                        initialSpine = position.spine,
-                        initialPage = position.page,
-                        initialSpineFraction = if (position.spineFraction < 0f &&
-                            legacyPage(position.page, position.spine, position.fraction)
-                        ) 0f else position.spineFraction,
-                        rightToLeft = pageRightToLeft,
-                        handle = textHandle,
-                        modifier = Modifier.fillMaxSize(),
-                        onTap = { x ->
+                    val tapReader: (Float) -> Unit = { x ->
                             if (toolbarVisible) {
                                 toolbarVisible = false
                             } else if (settings.mode == ReadingMode.HORIZONTAL &&
@@ -298,7 +312,22 @@ fun ReaderScreen(
                             } else {
                                 toolbarVisible = true
                             }
-                        },
+                    }
+                    if (controls != null && activity != null) {
+                        ReadiumView(activity, text, settings, position, controls, textHandle, tapReader) { position = it }
+                    } else TextReaderView(
+                        contentDir = text.contentDir,
+                        settings = settings,
+                        initialFraction = position.fraction,
+                        initialSpine = position.spine,
+                        initialPage = position.page,
+                        initialSpineFraction = if (position.spineFraction < 0f &&
+                            legacyPage(position.page, position.spine, position.fraction)
+                        ) 0f else position.spineFraction,
+                        rightToLeft = pageRightToLeft,
+                        handle = textHandle,
+                        modifier = Modifier.fillMaxSize(),
+                        onTap = tapReader,
                         onPosition = { position = it },
                     )
                 } else {
@@ -432,7 +461,8 @@ fun ReaderScreen(
                             val page = target.spine.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
                             jumpRequest = page
                         } else {
-                            if (target.anchor != null) textHandle.goLink(target.spine, target.anchor)
+                            if (controls != null) controls.jump(target.spine, 0f, target.anchor)
+                            else if (target.anchor != null) textHandle.goLink(target.spine, target.anchor)
                             else textHandle.goChapter(target.spine)
                         }
                         showToc = false
@@ -440,6 +470,7 @@ fun ReaderScreen(
                     onJumpBookmark = { bookmark ->
                         if (doc is LoadedDocument.Fixed) jumpRequest = bookmark.spine
                         else if (pageMode) jumpRequest = bookmark.page
+                        else if (controls != null) controls.jump(bookmark.spine, bookmark.spineFraction.coerceAtLeast(0f))
                         else if (bookmark.spineFraction >= 0f) textHandle.goPosition(bookmark.spine, bookmark.spineFraction)
                         else if (legacyPage(bookmark.page, bookmark.spine, bookmark.fraction))
                             textHandle.goPosition(bookmark.spine, 0f)
@@ -460,13 +491,15 @@ fun ReaderScreen(
                         showProgress = false
                     },
                     onJumpFraction = {
-                        textHandle.goPercent(it)
+                        if (controls != null) controls.percent(it) else textHandle.goPercent(it)
                         showProgress = false
                     },
                 )
             }
             if (showSettings) {
                 SettingsSheet(
+                    simple = simple,
+                    onLayout = if (book.format == BookFormat.EPUB) ::changeLayout else null,
                     settings = settings,
                     doc = doc,
                     rightToLeft = pageRightToLeft,
@@ -791,6 +824,8 @@ private fun ProgressSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
+    simple: Boolean,
+    onLayout: ((Boolean, Boolean) -> Unit)?,
     settings: ReaderSettings,
     doc: LoadedDocument,
     rightToLeft: Boolean,
@@ -821,9 +856,24 @@ private fun SettingsSheet(
             Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
         ) {
             Text("阅读设置", style = MaterialTheme.typography.titleLarge, color = Ink)
+            val readium = (doc as? LoadedDocument.Text)?.publication != null
+            if (onLayout != null) {
+                Text("本书排版", style = MaterialTheme.typography.titleMedium, color = Ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!readium && !simple, { onLayout(false, false) }, { Text("花栞") })
+                    FilterChip(readium, { onLayout(false, true) }, { Text("Readium") })
+                    FilterChip(simple, { onLayout(true, false) }, { Text("简化") })
+                }
+                Text(when {
+                    readium -> "按原书分章加载，支持滑动翻章。自定义字体和仿真卷页请用花栞。"
+                    simple -> "忽略原书主要样式，适合文字被遮挡或截断的书。"
+                    else -> "连续滚动和漫画缩放。复杂排版可切换至 Readium。"
+                }, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+            }
             Spacer(Modifier.height(14.dp))
             Text("阅读方式", style = MaterialTheme.typography.titleMedium, color = Ink)
             Spacer(Modifier.height(7.dp))
@@ -840,7 +890,7 @@ private fun SettingsSheet(
                 )
             }
 
-            if (settings.mode == ReadingMode.HORIZONTAL) {
+            if (!readium && settings.mode == ReadingMode.HORIZONTAL) {
                 val curlAvailable = textMode || (doc is LoadedDocument.Fixed && doc.source.pages.all { it.simpleImage != null })
                 Row(
                     Modifier.fillMaxWidth().clickable { onChange(settings.copy(pageCurl = !settings.pageCurl)) }
@@ -913,14 +963,14 @@ private fun SettingsSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         rowFonts.forEach { (label, font) ->
                             FilterChip(
-                                selected = settings.customFontFile == null && settings.font == font,
+                                selected = (readium || settings.customFontFile == null) && settings.font == font,
                                 onClick = { onChange(settings.copy(font = font, customFontFile = null)) },
                                 label = { Text(label) },
                             )
                         }
                     }
                 }
-                if (customFonts.isNotEmpty()) {
+                if (!readium && customFonts.isNotEmpty()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(customFonts, key = { it }) { name ->
                             FilterChip(
@@ -931,7 +981,7 @@ private fun SettingsSheet(
                         }
                     }
                 }
-                TextButton(onClick = { fontPicker.launch(arrayOf("*/*")) }) {
+                if (!readium) TextButton(onClick = { fontPicker.launch(arrayOf("*/*")) }) {
                     Text("从本机导入字体（TTF / OTF / TTC）")
                 }
                 Spacer(Modifier.height(18.dp))

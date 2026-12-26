@@ -25,8 +25,9 @@ sealed class LoadedDocument : Closeable {
         val toc: List<TocTarget>,
         val fixed: Boolean = false,
         val rightToLeft: Boolean = false,
+        val publication: org.readium.r2.shared.publication.Publication? = null,
     ) : LoadedDocument() {
-        override fun close() = Unit
+        override fun close() { publication?.close() }
     }
 
     data class Fixed(val source: EpubSource, val toc: List<TocTarget>) : LoadedDocument() {
@@ -38,17 +39,22 @@ sealed class LoadedDocument : Closeable {
     }
 }
 
+internal suspend fun openReadium(context: Context, book: Book, file: File): LoadedDocument.Text {
+    val opened = io.github.hanashiori.reader.data.loadReadiumBook(context, book, file)
+    return LoadedDocument.Text(context.cacheDir, opened.toc, rightToLeft = opened.rightToLeft, publication = opened.publication)
+}
+
 private val documentLoadMutex = Mutex()
 
-suspend fun loadDocument(book: Book, original: File, context: Context): LoadedDocument {
+suspend fun loadDocument(book: Book, original: File, context: Context, simple: Boolean = false): LoadedDocument {
     var opened: LoadedDocument? = null
     return try {
         // An abandoned large-book load must finish cancelling before another
         // load extracts into, or evicts, the same cache tree.
         documentLoadMutex.withLock {
             runInterruptible(Dispatchers.IO) {
-                val result = if (book.sourceUri != null && book.format != BookFormat.DOCX) loadReadableDocument(book, original, context)
-                else BookFiles.readable(context, book, original) { readable -> loadReadableDocument(book, readable, context) }
+                val result = if (book.sourceUri != null && book.format != BookFormat.DOCX) loadReadableDocument(book, original, context, simple)
+                else BookFiles.readable(context, book, original) { readable -> loadReadableDocument(book, readable, context, simple) }
                 opened = result
                 result
             }
@@ -59,7 +65,7 @@ suspend fun loadDocument(book: Book, original: File, context: Context): LoadedDo
     }
 }
 
-private fun loadReadableDocument(book: Book, original: File, context: Context): LoadedDocument {
+private fun loadReadableDocument(book: Book, original: File, context: Context, simple: Boolean): LoadedDocument {
     if (book.sourceUri == null && !original.isFile) error("原文件已不存在")
     val contentDir = ReaderCache.prepare(context, book.id)
     val result = when (book.format) {
@@ -80,7 +86,7 @@ private fun loadReadableDocument(book: Book, original: File, context: Context): 
             LoadedDocument.Text(contentDir, doc.toc)
         }
         BookFormat.EPUB -> {
-            val source = if (book.sourceUri != null) EpubParser.openStream({ BookFiles.input(context, book, original) }, BookFiles.sourceStamp(context, book), contentDir) else EpubParser.open(original, contentDir)
+            val source = if (book.sourceUri != null) EpubParser.openStream({ BookFiles.input(context, book, original) }, BookFiles.sourceStamp(context, book), contentDir, simple) else EpubParser.open(original, contentDir, simple)
             val toc = if (source.pkg.toc.isNotEmpty()) {
                 source.pkg.toc.map {
                     TocTarget(

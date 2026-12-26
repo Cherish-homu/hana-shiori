@@ -1,6 +1,10 @@
 package io.github.hanashiori.reader.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -14,6 +18,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -21,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.outlined.ViewList
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.Icons
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -76,22 +81,34 @@ fun LibraryScreen(
         }.sortedWith { a, b -> order.compare(a.series.name, b.series.name) }
     }
     val recent = remember(books) { books.filter { it.lastOpenedAt > 0 }.sortedByDescending { it.lastOpenedAt } }
-    val results = remember(books, groups, tab, query) {
-        val ids = groups.map { it.series.id }.toSet()
-        val term = query.trim()
-        when {
-            term.isNotEmpty() -> books.filter { book ->
+    val shelf = remember(books, groups) {
+        val ids = groups.mapTo(hashSetOf()) { it.series.id }
+        books.filter { it.seriesId !in ids }.sortedWith(compareBy(NaturalOrder()) { it.title })
+    }
+    val results = when {
+        query.isNotBlank() -> remember(books, query) {
+            val term = query.trim()
+            books.filter { book ->
                 listOf(book.title, book.author, book.originalName, book.seriesName.orEmpty(), book.format.name)
                     .any { it.contains(term, ignoreCase = true) }
             }.sortedByDescending { it.lastOpenedAt }
-            tab == 1 -> recent
-            tab == 2 -> emptyList()
-            else -> books.filter { it.seriesId !in ids }.sortedWith(compareBy(NaturalOrder()) { it.title })
         }
+        tab == 1 -> recent
+        tab == 2 -> emptyList()
+        else -> shelf
     }
     val focus = vm.shelfFocus
-    val picked = books.firstOrNull { it.id == focus?.bookId }
-    val grid = androidx.compose.runtime.key(tab, query, list) { rememberLazyGridState() }
+    val picked = focus?.let { report -> books.firstOrNull { it.id == report.bookId } }
+    // Give each tab its own anchor. Search must never overwrite the shelf scroll position.
+    val shelfGrid = rememberLazyGridState()
+    val recentGrid = rememberLazyGridState()
+    val seriesGrid = rememberLazyGridState()
+    val grid = when {
+        query.isNotBlank() -> androidx.compose.runtime.key(query) { rememberLazyGridState() }
+        tab == 1 -> recentGrid
+        tab == 2 -> seriesGrid
+        else -> shelfGrid
+    }
     LaunchedEffect(focus, tab, query, grid) {
         if (focus == null) return@LaunchedEffect
         if (tab != 0 || query.isNotEmpty()) {
@@ -126,23 +143,8 @@ fun LibraryScreen(
                 }
             }
             if (query.isBlank()) {
-                Row(Modifier.fillMaxWidth()) {
-                    listOf("书架", "最近阅读", "系列").forEachIndexed { index, name ->
-                        val active = index == tab
-                        Column(
-                            Modifier.weight(1f).clickable { vm.dismissShelfFocus(); tab = index }.height(48.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Text(name, color = if (active) Ink else InkMuted,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                            }
-                            Spacer(Modifier.width(34.dp).height(4.dp).background(if (active) LavenderDeep else Color.Transparent, CircleShape))
-                        }
-                    }
-                }
+                ShelfTabs(tab) { vm.dismissShelfFocus(); tab = it }
             }
-            HorizontalDivider(color = OutlineSoft.copy(alpha = .55f), thickness = .5.dp)
             LazyVerticalGrid(
                 state = grid,
                 columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(98.dp),
@@ -152,7 +154,7 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
             ) {
                 if (vm.loading) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "header-loading", contentType = "loading", span = { GridItemSpan(maxLineSpan) }) {
                         Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = LavenderDeep)
                         }
@@ -160,7 +162,7 @@ fun LibraryScreen(
                 } else {
                     val resume = picked ?: recent.firstOrNull()
                     if (tab == 0 && resume != null && query.isBlank()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "header-resume", contentType = "resume", span = { GridItemSpan(maxLineSpan) }) {
                             val label = when {
                                 picked == null -> "继续阅读"
                                 (focus?.imported ?: 0) > 0 -> "刚刚导入"
@@ -172,7 +174,7 @@ fun LibraryScreen(
                     val showGroups = tab != 1 && query.isBlank()
                     val count = if (showGroups) (if (tab == 2) groups.size else books.size) else results.size
                     if (count > 0) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "header-heading", contentType = "heading", span = { GridItemSpan(maxLineSpan) }) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 val label = when {
                                     query.isNotBlank() -> "找到 $count 本书"
@@ -187,7 +189,7 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                    } else item(span = { GridItemSpan(maxLineSpan) }) {
+                    } else item(key = "header-empty", contentType = "empty", span = { GridItemSpan(maxLineSpan) }) {
                         when {
                             query.isNotBlank() -> ShelfHint("没找到匹配的书", "试试作者名或文件格式，例如 EPUB。")
                             tab == 1 -> ShelfHint("还没有阅读记录", "打开书架上的书后，就能在这里接着读。")
@@ -195,13 +197,13 @@ fun LibraryScreen(
                             else -> EmptyShelf(onImportFiles, onImportFolder)
                         }
                     }
-                    if (showGroups) items(groups, key = { "series-" + it.series.id }) { group ->
+                    if (showGroups) items(groups, key = { "series-" + it.series.id }, contentType = { if (compact) "seriesRow" else "seriesCard" }) { group ->
                         val cover = vm.coverFile(group.volumes.first())
                         val click = { onOpenSeries(group.series.id) }
                         if (compact) ShelfRow(group.series.name, "系列 · ${group.volumes.size} 卷", cover, group.progress, click)
                         else SeriesCard(group.series.name, group.volumes.size, cover, group.progress, click)
                     }
-                    items(results, key = { it.id }) { book ->
+                    items(results, key = { it.id }, contentType = { if (compact) "bookRow" else "bookCard" }) { book ->
                         val click = { onOpenBook(book.id) }
                         val longClick = { selectedBook = book }
                         if (compact) ShelfRow(book.title,
@@ -213,9 +215,10 @@ fun LibraryScreen(
             }
         }
         if (!searching) Box(Modifier.align(Alignment.BottomEnd).padding(20.dp)) {
+            val angle = animateFloatAsState(if (menuOpen) 45f else 0f, tween(160), label = "import")
             FloatingActionButton(onClick = { menuOpen = true }, shape = CircleShape,
                 containerColor = LavenderDeep, contentColor = Color.White) {
-                Icon(Icons.Outlined.Add, "导入", modifier = Modifier.size(28.dp))
+                Icon(Icons.Outlined.Add, "导入", modifier = Modifier.size(28.dp).graphicsLayer { rotationZ = angle.value })
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Cream) {
                 DropdownMenuItem(text = { Text("导入文件（可多选）") }, leadingIcon = { Icon(Icons.Outlined.UploadFile, null) },
@@ -239,6 +242,31 @@ fun LibraryScreen(
             onSave = onSaveBook,
             onMessage = onMessage,
         )
+    }
+}
+
+@Composable
+private fun ShelfTabs(tab: Int, select: (Int) -> Unit) {
+    val labels = remember { listOf("书架", "最近阅读", "系列") }
+    val direction = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val position = animateFloatAsState(tab.toFloat(), tween(180), label = "shelfTab")
+    Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+        .clip(CircleShape).background(Lavender.copy(alpha = .52f)).padding(4.dp)) {
+        // Read animation state only in the layer so the grid is never remeasured per frame.
+        Box(Modifier.fillMaxWidth(1f / labels.size).height(48.dp).graphicsLayer {
+            translationX = direction * size.width * position.value
+        }.background(LavenderDeep, CircleShape))
+        Row(Modifier.fillMaxWidth()) {
+            labels.forEachIndexed { index, name ->
+                val active = index == tab
+                Box(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+                    .selectable(active, role = Role.Tab) { select(index) },
+                    contentAlignment = Alignment.Center) {
+                    Text(name, color = if (active) Color.White else InkMuted,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+        }
     }
 }
 
@@ -278,7 +306,7 @@ private fun ContinueReadingCard(book: Book, cover: java.io.File?, label: String,
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Lavender, Peach.copy(alpha = .72f))))
+            .background(Brush.linearGradient(listOf(Lavender, Color(0xFFF3EAF1), Peach)))
             .clickable(onClick = onClick)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -286,14 +314,16 @@ private fun ContinueReadingCard(book: Book, cover: java.io.File?, label: String,
         CoverImage(
             file = cover,
             title = book.title,
-            modifier = Modifier.width(67.dp).aspectRatio(2f / 3f),
+            modifier = Modifier.width(77.dp).aspectRatio(2f / 3f),
             radius = 10,
         )
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, style = MaterialTheme.typography.labelLarge, color = LavenderDeep, modifier = Modifier.weight(1f))
-                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, tint = LavenderDeep, modifier = Modifier.size(19.dp))
+                Text(book.format.name, style = MaterialTheme.typography.labelSmall, color = LavenderDeep,
+                    modifier = Modifier.background(Color.White.copy(alpha = .65f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 3.dp))
             }
             Spacer(Modifier.height(5.dp))
             Text(
@@ -308,14 +338,15 @@ private fun ContinueReadingCard(book: Book, cover: java.io.File?, label: String,
             }
             Spacer(Modifier.height(10.dp))
             if (book.fraction > 0f) {
-                ShelfProgress(book.fraction, Cream.copy(alpha = .8f))
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "${(book.fraction * 100).roundToInt().coerceAtLeast(1)}%${book.progress.label.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = InkMuted,
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(book.progress.label.ifBlank { "继续阅读" }, Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = InkMuted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${(book.fraction * 100).roundToInt().coerceIn(1, 100)}%",
+                        style = MaterialTheme.typography.labelMedium, color = LavenderDeep)
+                }
+                Spacer(Modifier.height(6.dp))
+                ShelfProgress(book.fraction, Cream.copy(alpha = .9f))
             } else {
                 Text("打开第 1 页", style = MaterialTheme.typography.bodyMedium, color = InkMuted)
             }

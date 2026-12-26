@@ -73,3 +73,6 @@
 ## 0.1.8 图标与 TXT
 
 TXT 使用 Android/Java 内置字符集和现有阅读脚本，未新增运行时依赖。新的书页与花瓣书签图标使用内置 image_gen 生成，透明原图、提示词和尺寸生成脚本见 `artwork/README.md`；未使用第三方品牌标志或用户书籍素材。
+## Readium
+
+[Readium Kotlin Toolkit 3.1.2](https://github.com/readium/kotlin-toolkit/tree/3.1.2) 使用 BSD 3-Clause 许可，包含 shared、streamer 和 navigator。完整许可随 APK 分发，见 [Readium-BSD-3-Clause.txt](app/src/main/assets/licenses/Readium-BSD-3-Clause.txt)。

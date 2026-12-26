@@ -40,6 +40,8 @@ internal fun readerScript(): String = """
     if(images.length!==1)return;
     const image=images[0],r=image.getBoundingClientRect();
     if(image.naturalWidth<=240||image.naturalHeight<=240||r.top< -1||r.bottom>innerHeight+1||r.left< -1||r.right>innerWidth+1)return;
+    const dy=(innerHeight-r.height)/2-r.top;
+    if(Math.abs(dy)<.5)return;
     // Center only a truly image-only visible page. Captions, headings, body
     // text and multi-image pages keep their normal flow and page boundaries.
     const walker=document.createTreeWalker(book,NodeFilter.SHOW_TEXT);
@@ -57,8 +59,6 @@ internal fun readerScript(): String = """
       if(getComputedStyle(parent).display!=='inline')element=parent;
     }
     if(getComputedStyle(element).transform!=='none')return;
-    const dy=(innerHeight-r.height)/2-r.top;
-    if(Math.abs(dy)<.5)return;
     snapshotCenter={element:element,value:element.style.getPropertyValue('transform'),priority:element.style.getPropertyPriority('transform')};
     // A visual translation leaves column flow and persisted reading positions
     // intact. Undo it before every capture and after the batch.
@@ -76,17 +76,24 @@ internal fun readerScript(): String = """
     const r=section.getBoundingClientRect();
     return Math.max(1,document.body.classList.contains('horizontal')?r.width:r.height);
   }
+  function positionRange(section){
+    const span=sectionSpan(section);
+    if(document.body.classList.contains('horizontal'))return Math.max(0,span-innerWidth);
+    // The viewport can straddle two chapters. Only the end of the book
+    // limits scrolling to a viewport short of the section's bottom.
+    return Number(section.dataset.spine)===spineOrder[spineOrder.length-1]
+      ? Math.max(0,span-innerHeight):span;
+  }
   function positionFor(spine){
     const section=sectionFor(spine);if(!section)return null;
-    const horizontal=document.body.classList.contains('horizontal'),viewport=horizontal?window.innerWidth:window.innerHeight;
-    const start=axisStart(section),span=sectionSpan(section),max=Math.max(1,span-viewport);
+    const start=axisStart(section),max=Math.max(1,positionRange(section));
     const offset=Math.max(0,Math.min(max,axisPosition()-start));
     return {spine:spine,fraction:offset/max};
   }
   function rawGoPosition(spine,fraction){
     const section=sectionFor(spine);if(!section)return false;
     const horizontal=document.body.classList.contains('horizontal'),viewport=horizontal?window.innerWidth:window.innerHeight;
-    const start=axisStart(section),span=sectionSpan(section),max=Math.max(0,span-viewport),target=start+max*Math.max(0,Math.min(1,fraction||0));
+    const start=axisStart(section),max=positionRange(section),target=start+max*Math.max(0,Math.min(1,fraction||0));
     if(horizontal)document.body.scrollTo({left:Math.round(target/viewport)*viewport,top:0,behavior:'auto'});else window.scrollTo({left:0,top:target,behavior:'auto'});
     schedule();return true;
   }
@@ -95,54 +102,177 @@ internal fun readerScript(): String = """
     const start=axisStart(section),max=Math.max(0,sectionSpan(section)-window.innerWidth),target=start+Math.min(max,Math.max(0,page)*window.innerWidth);
     document.body.scrollTo({left:target,top:0,behavior:'auto'});schedule();return true;
   }
+  function verticalTailShort(){
+    if(document.body.classList.contains('horizontal'))return false;
+    const last=book.lastElementChild;
+    return last&&ordinalOf(Number(last.dataset.spine))<spineOrder.length-1&&
+      last.getBoundingClientRect().bottom<innerHeight*1.75;
+  }
+  function fillVerticalTail(centerSpine){
+    if(document.body.classList.contains('horizontal'))return;
+    const center=sectionFor(centerSpine);
+    if(!center)return;
+    // A single following plate can be shorter than the screen. In that case
+    // its top can never reach the reading line without mounting more content.
+    const limit=center.getBoundingClientRect().bottom+innerHeight*2;
+    let last=book.lastElementChild;
+    let next=ordinalOf(Number(last.dataset.spine))+1;
+    while(next<spineOrder.length&&last.getBoundingClientRect().bottom<limit){
+      const node=templateBySpine.get(spineOrder[next++])?.content.firstElementChild;
+      if(!node)continue;
+      last=book.appendChild(node.cloneNode(true));
+      window.hanaIllustrations?.(last);
+    }
+    if(Number(last.dataset.spine)===spineOrder[spineOrder.length-1])last.style.minHeight='100vh';
+  }
   function refreshChapterWindow(centerSpine,preserve){
     if(!virtualized)return;
     const center=ordinalOf(centerSpine);if(center<0)return;
     const saved=preserve?positionFor(chapterAt()):null;
     const verticalAnchor=saved&&!document.body.classList.contains('horizontal')?sectionFor(saved.spine):null;
     const anchorTop=verticalAnchor?verticalAnchor.getBoundingClientRect().top:0;
-    const anchorScroll=window.scrollY;
-    const first=Math.max(0,center-1),lastIndex=Math.min(spineOrder.length-1,center+1),wanted=spineOrder.slice(first,lastIndex+1),wantedSet=new Set(wanted);
+    const first=Math.max(0,center-1);
+    let lastIndex=Math.min(spineOrder.length-1,center+1);
+    if(verticalAnchor&&ordinalOf(Number(book.firstElementChild.dataset.spine))<center){
+      lastIndex=Math.max(lastIndex,ordinalOf(Number(book.lastElementChild.dataset.spine)));
+    }
+    const wanted=spineOrder.slice(first,lastIndex+1),wantedSet=new Set(wanted);
     windowMutation=true;
     activeSections().forEach(s=>{if(!wantedSet.has(parseInt(s.dataset.spine||'0',10)))s.remove();});
     let before=null;
     for(let i=wanted.length-1;i>=0;i--){
       const spine=wanted[i],template=templateBySpine.get(spine);let section=sectionFor(spine);
-      if(!section&&template&&template.content.firstElementChild)section=template.content.firstElementChild.cloneNode(true);
-      if(section){book.insertBefore(section,before);before=section;}
+      if(!section&&template&&template.content.firstElementChild){
+        section=template.content.firstElementChild.cloneNode(true);
+        window.hanaIllustrations?.(section);
+      }
+      if(section){
+        if(section.parentElement!==book||section.nextElementSibling!==before)book.insertBefore(section,before);
+        before=section;
+      }
     }
+    if(layoutGeneration>0)fillVerticalTail(centerSpine);
+    watchImages();prepareProse();
     // Restore a vertical pixel anchor before the browser paints. A delayed
     // fractional restore can pull a live fling backwards two frames later.
-    if(verticalAnchor){const delta=verticalAnchor.getBoundingClientRect().top-anchorTop;if(Math.abs(delta)>.5)window.scrollTo({top:Math.max(0,anchorScroll+delta),behavior:'auto'});}
+    if(verticalAnchor){const delta=verticalAnchor.getBoundingClientRect().top-anchorTop;if(Math.abs(delta)>.5)window.scrollTo({top:Math.max(0,window.scrollY+delta),behavior:'auto'});}
     if(saved&&!verticalAnchor)rawGoPosition(saved.spine,saved.fraction);
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       windowMutation=false;
       refreshImages();schedule();
     }));
   }
-  function refreshImages(idle=false){
-    const horizontal=document.body.classList.contains('horizontal');
-    const marginX=window.innerWidth*2;
-    const marginY=window.innerHeight*3;
-    const farX=window.innerWidth*(idle?8:16),farY=window.innerHeight*(idle?8:16);
-    book.querySelectorAll('section.chapter img[data-hana-src]').forEach(img=>{
-      const r=img.getBoundingClientRect();
-      const near=horizontal
-        ? r.right>=-marginX && r.left<=window.innerWidth+marginX && r.bottom>=-marginY && r.top<=window.innerHeight+marginY
-        : r.bottom>=-marginY && r.top<=window.innerHeight+marginY;
-      const source=img.dataset.hanaSrc;
-      const placeholder=img.dataset.hanaPlaceholder||imagePlaceholder;
-      if(near){
-        if(img.getAttribute('src')!==source){
-          img.loading='eager';
-          img.setAttribute('src',source);
+  // Measure plain prose in small idle batches. Preserve the measured block
+  // height so skipping offscreen layout never estimates the reading position.
+  let proseGeneration=0;
+  function prepareProse(reset=false){
+    const generation=++proseGeneration;
+    if(reset)book.querySelectorAll('[data-hana-prose]').forEach(p=>{
+      p.style.removeProperty('content-visibility');
+      p.style.removeProperty('contain-intrinsic-height');
+      if(!p.style.length)p.removeAttribute('style');
+      p.removeAttribute('data-hana-prose');
+    });
+    if(document.body.classList.contains('horizontal')||!CSS.supports('content-visibility','auto')||
+       !CSS.supports('contain-intrinsic-height','auto 1px'))return;
+    const sections=activeSections().filter(s=>s.childElementCount>=160);
+    if(!sections.length)return;
+    const idle=window.requestIdleCallback?fn=>requestIdleCallback(fn):fn=>setTimeout(fn,60);
+    document.fonts.ready.then(()=>{
+      if(generation!==proseGeneration)return;
+      const paragraphs=sections.flatMap(s=>Array.from(s.children).filter(p=>
+        p.tagName==='P'&&!p.childElementCount&&!p.hasAttribute('style')&&!p.hasAttribute('data-hana-prose')));
+      let at=0;
+      function batch(){
+        if(generation!==proseGeneration)return;
+        const measured=[];
+        const end=Math.min(at+64,paragraphs.length);
+        for(;at<end;at++){
+          const p=paragraphs[at],style=getComputedStyle(p);
+          if(style.display!=='block'||style.float!=='none'||style.transform!=='none'||
+             style.writingMode!=='horizontal-tb'||style.position!=='static')continue;
+          const h=p.getBoundingClientRect().height-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)
+            -parseFloat(style.borderTopWidth)-parseFloat(style.borderBottomWidth);
+          if(h>0)measured.push([p,h]);
         }
-      }else if(!snapshotting&&img.getAttribute('src')!==placeholder&&
-        (horizontal?(r.right< -farX||r.left>innerWidth+farX):(r.bottom< -farY||r.top>innerHeight+farY))){
-        img.loading='lazy';
-        img.setAttribute('src',placeholder);
+        for(const [p,h] of measured){
+          p.dataset.hanaProse='1';
+          p.style.setProperty('contain-intrinsic-height','auto '+h+'px');
+          p.style.setProperty('content-visibility','auto');
+        }
+        if(at<paragraphs.length)idle(batch);
+      }
+      idle(batch);
+    });
+  }
+  let observer=null;
+  const nearby=new Set(),loaded=new Set();
+  function watchImages(){
+    if(observer)observer.disconnect();
+    nearby.clear();loaded.clear();observer=null;
+    if(!window.IntersectionObserver||document.body.classList.contains('horizontal'))return;
+    const images=book.querySelectorAll('section.chapter img[data-hana-src]');
+    if(images.length<24)return;
+    observer=new IntersectionObserver((entries,current)=>{
+      if(current!==observer)return;
+      for(const entry of entries){
+        if(entry.isIntersecting)nearby.add(entry.target);else nearby.delete(entry.target);
+      }
+      queueRefresh();
+    },{rootMargin:Math.ceil(innerHeight*5)+'px 0px'});
+    images.forEach(img=>observer.observe(img));
+  }
+  let scrollAt=0,scrollPos=0,velocity=0;
+  function imageSource(img){
+    const src=img.dataset.hanaSrc;
+    if(!img.dataset.hanaPreview||!src)return src||img.src;
+    // Preserve at least 1.25 source pixels per screen pixel, even for full bleed.
+    const target=innerWidth*Math.max(1,devicePixelRatio)*1.25;
+    const width=Number(img.getAttribute('width'));
+    let factor=1;
+    while(factor<16&&width/(factor*2)>=target)factor*=2;
+    const start=src.indexOf('/book/');
+    return factor===1||start<0?src:img.dataset.hanaPreview+factor+'/'+src.slice(start+6);
+  }
+  function queueRefresh(){
+    if(imageRefreshTimer===null)imageRefreshTimer=setTimeout(()=>{
+      imageRefreshTimer=null;refreshImages(false,true);
+    },40);
+  }
+  function refreshImages(idle=false,scrolling=false){
+    const horizontal=document.body.classList.contains('horizontal');
+    const span=horizontal?innerWidth:innerHeight;
+    const speed=scrolling&&!snapshotting&&performance.now()-scrollAt<180?velocity:0;
+    const fast=Math.abs(speed)>span/400;
+    const ahead=fast?4:(horizontal?2:3),behind=fast?0.75:ahead;
+    const before=span*(speed<0?ahead:behind),after=span*(speed<0?behind:ahead);
+    const far=span*(idle?6:10);
+    // Explicit jumps and captures must not depend on asynchronous observer delivery.
+    const candidates=scrolling&&observer?new Set([...nearby,...loaded]):
+      book.querySelectorAll('section.chapter img[data-hana-src]');
+    const updates=[];
+    candidates.forEach(img=>{
+      const r=img.getBoundingClientRect();
+      const start=horizontal?r.left:r.top,end=horizontal?r.right:r.bottom;
+      if(end>=-before&&start<=span+after){
+        const src=imageSource(img);
+        if(observer)loaded.add(img);
+        if(img.getAttribute('src')!==src)updates.push({img,src,distance:Math.max(0,-end,start-span)});
+      }else if(!snapshotting&&(end< -far||start>span+far)){
+        loaded.delete(img);
+        const src=img.dataset.hanaPlaceholder||imagePlaceholder;
+        if(img.getAttribute('src')!==src)updates.push({img,src,distance:Infinity});
       }
     });
+    updates.sort((a,b)=>a.distance-b.distance);
+    let budget=fast?2:4;
+    for(const {img,src,distance} of updates){
+      const evict=distance===Infinity;
+      if(!evict&&distance>0&&img.dataset.hanaPreview&&--budget<0)continue;
+      img.loading=evict?'lazy':'eager';
+      img.fetchPriority=distance===0?'high':'low';
+      img.setAttribute('src',src);
+    }
   }
   function chapterAt(){
     const secs=activeSections();
@@ -154,7 +284,7 @@ internal fun readerScript(): String = """
     for(const s of secs){
       const r=s.getBoundingClientRect();
       const at=horizontal?(r.left+body.scrollLeft):(r.top+window.scrollY);
-      if(at<=pos+4)result=parseInt(s.dataset.spine||'0',10); else break;
+      if(at<=pos+0.5)result=parseInt(s.dataset.spine||'0',10); else break;
     }
     return result;
   }
@@ -191,12 +321,14 @@ internal fun readerScript(): String = """
     last=metrics();
     try{const key=layoutKey();if(key!==reportedLayout){HanaPos.layout(key);reportedLayout=key;}}catch(e){}
     try { HanaPos.update(last.percent,last.chapter,chapterLabel(last.chapter),last.page,last.pages,last.spineFraction||0); } catch(e){}
-    if(virtualized){const ord=ordinalOf(last.chapter),active=activeSections(),first=active.length?ordinalOf(parseInt(active[0].dataset.spine||'0',10)):0,lastOrd=active.length?ordinalOf(parseInt(active[active.length-1].dataset.spine||'0',10)):0;if((ord<=first&&ord>0)||(ord>=lastOrd&&ord<spineOrder.length-1))refreshChapterWindow(last.chapter,true);}
+    if(virtualized&&(needsCenter(last.chapter)||verticalTailShort())){
+      refreshChapterWindow(last.chapter,true);
+    }
   }
   function schedule(){
     if(!scheduled){scheduled=true;requestAnimationFrame(report);}
     // Throttle rather than debounce: a continuous fling must still preload.
-    if(imageRefreshTimer===null)imageRefreshTimer=setTimeout(()=>{imageRefreshTimer=null;refreshImages();},60);
+    queueRefresh();
   }
   function sizeImageOnlyPages(){
     const root=document.documentElement;
@@ -209,22 +341,52 @@ internal fun readerScript(): String = """
     }
   }
   const afterFrames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  async function settleVisibleImages(timeout){
+    refreshImages();
+    // Raster placeholders reserve intrinsic size. Don't decode distant
+    // placeholders or wait for preloads that aren't on the destination page.
+    const visible=Array.from(book.querySelectorAll('section.chapter img')).filter(img=>{
+      const r=img.getBoundingClientRect();
+      return r.width>0&&r.height>0&&r.right>0&&r.left<innerWidth&&r.bottom>0&&r.top<innerHeight;
+    });
+    let timer;
+    try{
+      const images=visible.map(async img=>{
+        img.loading='eager';
+        try{await img.decode();}catch(e){/* Broken images must not block reading. */}
+      });
+      await Promise.race([
+        Promise.all([document.fonts.ready,...images]),
+        new Promise(resolve=>{timer=setTimeout(resolve,timeout);})
+      ]);
+    }finally{clearTimeout(timer);}
+  }
   async function navigateLink(spine,fragment,fraction,remember){
     if(!templateBySpine.has(spine))return false;
     const saved=metrics();
     if(remember){linkHistory.push({spine:saved.chapter,fraction:saved.spineFraction||0});if(linkHistory.length>32)linkHistory.shift();}
     const token=++navigationToken;navigating=true;++snapshotToken;
     try{
-      window.Hana.goPosition(spine,0);await afterFrames();refreshImages();
-      const loads=Array.from(book.querySelectorAll('section.chapter img')).map(img=>img.complete?Promise.resolve(img.decode?.()).catch(()=>{}):new Promise(resolve=>{img.addEventListener('load',resolve,{once:true});img.addEventListener('error',resolve,{once:true});setTimeout(resolve,2500);}));
-      await Promise.race([Promise.all([document.fonts.ready,...loads]),new Promise(resolve=>setTimeout(resolve,3000))]);
+      if(!sectionFor(spine)||needsCenter(spine)||!document.body.classList.contains('horizontal'))refreshChapterWindow(spine,false);
+      await afterFrames();
       if(token!==navigationToken)return false;
       const section=sectionFor(spine);if(!section)return false;
       let target=section;
-      if(fragment){target=section.querySelector('#'+CSS.escape(fragment))||Array.from(section.querySelectorAll('[name]')).find(e=>e.getAttribute('name')===fragment);if(!target){target=section;try{HanaPos.notice('没有找到链接中的锚点，已定位到对应章节');}catch(e){}}}
-      if(fraction!=null)rawGoPosition(spine,fraction);
-      else if(document.body.classList.contains('horizontal')){const at=target.getBoundingClientRect().left+document.body.scrollLeft,w=innerWidth;document.body.scrollLeft=Math.max(0,Math.floor((at+1)/w)*w);}
-      else window.scrollTo({top:Math.max(0,target.getBoundingClientRect().top+scrollY-12),behavior:'auto'});
+      if(fragment&&fragment!==section.dataset.hanaBodyId){target=section.querySelector('#'+CSS.escape(fragment))||Array.from(section.querySelectorAll('[name]')).find(e=>e.getAttribute('name')===fragment);if(!target){target=section;try{HanaPos.notice('没有找到链接中的锚点，已定位到对应章节');}catch(e){}}}
+      const locate=()=>{
+        if(fraction!=null)rawGoPosition(spine,fraction);
+        else if(document.body.classList.contains('horizontal')){const at=target.getBoundingClientRect().left+document.body.scrollLeft,w=innerWidth;document.body.scrollLeft=Math.max(0,Math.floor((at+1)/w)*w);}
+        else {
+          const top=Math.max(section.getBoundingClientRect().top,target.getBoundingClientRect().top-12);
+          window.scrollTo({top:Math.max(0,top+scrollY),behavior:'auto'});
+        }
+      };
+      locate();
+      await settleVisibleImages(2500);
+      if(token!==navigationToken)return false;
+      // Fonts and images without known dimensions can move the anchor.
+      locate();
+      refreshImages();
       await afterFrames();return true;
     }finally{if(token===navigationToken){navigating=false;try{HanaPos.linkHistory(linkHistory.length);}catch(e){}report();}}
   }
@@ -297,6 +459,8 @@ internal fun readerScript(): String = """
       document.body.classList.toggle('horizontal',horizontal);
       document.body.classList.toggle('vertical',!horizontal);
       sizeImageOnlyPages();
+      activeSections().forEach(section=>section.style.removeProperty('min-height'));
+      prepareProse(true);
       if(horizontal){
         document.body.style.setProperty('display','block','important');
         document.body.style.setProperty('height',window.innerHeight+'px','important');
@@ -312,6 +476,8 @@ internal fun readerScript(): String = """
         document.body.style.removeProperty('overflow-y');
         document.body.style.removeProperty('display');
       }
+      if(virtualized)refreshChapterWindow(sectionFor(last.chapter)?last.chapter:spineOrder[0],false);
+      else watchImages();
     },
     setStyle:function(fontPx,line,bg,fg,accent,fontFamily){
       const r=document.documentElement.style;
@@ -343,7 +509,10 @@ internal fun readerScript(): String = """
     goPosition:function(spine,fraction){
       if(!virtualized){window.Hana.goChapter(spine);return;}
       if(!templateBySpine.has(spine))spine=spineOrder[0]||0;
-      const needsWindow=!sectionFor(spine)||needsCenter(spine);
+      const section=sectionFor(spine);
+      const needsWindow=!section||needsCenter(spine)||(!document.body.classList.contains('horizontal')&&
+        book.lastElementChild.getBoundingClientRect().bottom-section.getBoundingClientRect().bottom<innerHeight&&
+        Number(book.lastElementChild.dataset.spine)!==spineOrder[spineOrder.length-1]);
       if(needsWindow)refreshChapterWindow(spine,false);
       const move=()=>{if(!rawGoPosition(spine,fraction))return;refreshImages();};
       if(needsWindow)requestAnimationFrame(()=>requestAnimationFrame(move));else move();
@@ -369,20 +538,7 @@ internal fun readerScript(): String = """
         await frames();
         if (isStale()) return;
 
-        refreshImages();
-        const loading = Array.from(book.querySelectorAll('section.chapter img')).map(img => {
-          if (img.complete) return Promise.resolve(img.decode?.()).catch(() => {});
-          return new Promise(resolve => {
-            img.addEventListener('load', resolve, {once: true});
-            img.addEventListener('error', resolve, {once: true});
-            setTimeout(resolve, 3000);
-          });
-        });
-
-        await Promise.race([
-          Promise.all([document.fonts.ready, ...loading]),
-          new Promise(resolve => setTimeout(resolve, 4000))
-        ]);
+        await settleVisibleImages(3000);
         if (isStale()) return;
 
         window.Hana.setStartPosition(spine, page, spineFraction, globalFraction);
@@ -470,7 +626,7 @@ internal fun readerScript(): String = """
         return r.right>0&&r.left<width&&r.bottom>0&&r.top<window.innerHeight;
       });
       const images=visible.map(async img=>{
-        const expected=img.dataset.hanaSrc||img.src;
+        const expected=imageSource(img);
         if(!img.complete)await new Promise(resolve=>{img.addEventListener('load',resolve,{once:true});img.addEventListener('error',resolve,{once:true});setTimeout(resolve,1600);});
         // A terminal load error should remain readable as an explicit missing
         // image, rather than blocking every following page indefinitely.
@@ -512,8 +668,11 @@ internal fun readerScript(): String = """
 
   };
   function onReadingScroll(){
+    const now=performance.now(),pos=axisPosition();
+    velocity=now-scrollAt>180?0:(pos-scrollPos)/Math.max(8,now-scrollAt);
+    scrollAt=now;scrollPos=pos;
     schedule();clearTimeout(imageEvictionTimer);
-    imageEvictionTimer=setTimeout(()=>{imageEvictionTimer=null;refreshImages(true);},800);
+    imageEvictionTimer=setTimeout(()=>{imageEvictionTimer=null;refreshImages(true);},350);
   }
   document.addEventListener('scroll',onReadingScroll,{passive:true});
   document.body.addEventListener('scroll',onReadingScroll,{passive:true});
@@ -528,7 +687,7 @@ internal fun readerScript(): String = """
       if(Math.abs(b.scrollLeft-target)>1)b.scrollTo({left:target,top:0,behavior:'smooth'});
     },180);
   },{passive:true});
-  window.addEventListener('resize',function(){sizeImageOnlyPages();schedule();});
+  window.addEventListener('resize',function(){sizeImageOnlyPages();watchImages();prepareProse(true);refreshImages();schedule();});
   window.addEventListener('load',()=>{setTimeout(schedule,60);});
   document.addEventListener('selectionchange',schedule);
   if(virtualized)refreshChapterWindow(spineOrder[0]||0,false);

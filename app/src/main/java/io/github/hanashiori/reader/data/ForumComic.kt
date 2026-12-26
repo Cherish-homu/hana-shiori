@@ -12,6 +12,7 @@ internal fun forumComic(pkg: EpubPackage, dir: File): EpubSource? {
     if (pkg.fixedLayout || pkg.spine.size > 2) return null
     val chapter = pkg.spine.singleOrNull { "nav" !in it.item.properties.split(' ') } ?: return null
     if (pkg.items.values.count { it.mediaType.startsWith("image/") } < 2) return null
+    if (chapter.item.mediaType.startsWith("image/")) return null
     val file = File(dir, chapter.item.path)
     if (!file.isFile || file.length() > 5L * 1024 * 1024) return null
     val body = Jsoup.parse(file, null, "").body()

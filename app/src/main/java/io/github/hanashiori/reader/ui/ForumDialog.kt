@@ -87,6 +87,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                     } + " 最多 $MAX_THREAD_PAGES 页。断点临时保留 24 小时，请保持应用在前台。仅保存获准离线阅读的内容。")
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("临时断网会自动重试。暂停后可在 24 小时内续传。", style = MaterialTheme.typography.bodySmall, color = InkMuted)
                 }
                 if (message.isNotEmpty()) Text(message, color = if (job == null) MaterialTheme.colorScheme.error else Ink)
             }
@@ -126,7 +127,7 @@ internal fun ForumDialog(vm: ReaderViewModel, close: () -> Unit, open: (String) 
                     } catch (e: CancellationException) {
                         message = "已暂停，下次可勾选续传。"
                     } catch (e: java.io.IOException) {
-                        message = "网络或文件读写失败，请检查连接及剩余空间后重试。"
+                        message = e.message?.takeIf { it.startsWith("第 ") } ?: "网络或文件读写失败，请检查连接及剩余空间后重试。"
                     } catch (e: Exception) {
                         message = e.message ?: "导入失败，请检查帖子和登录状态"
                     } finally {

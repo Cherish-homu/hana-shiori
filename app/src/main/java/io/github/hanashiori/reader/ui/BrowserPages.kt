@@ -11,17 +11,25 @@ import kotlin.coroutines.resume
 // Use the selected tab only. Never pass login forms or cookies into the book builder.
 internal class BrowserPages(private val view: WebView, private val client: ForumClient) {
     private var first = true
+    private var reload = false
 
     suspend fun read(url: String): ByteArray {
         if (!first) delay(900)
         first = false
         val result = withTimeoutOrNull(30000L) {
             withContext(Dispatchers.Main) {
-                if (!samePage(view.url.orEmpty(), url)) view.loadUrl(url)
+                if (reload || !samePage(view.url.orEmpty(), url)) {
+                    reload = false
+                    view.stopLoading()
+                    view.loadUrl(url)
+                }
                 var payload: String? = null
                 while (payload == null) {
                     ensureActive()
                     val current = view.url.orEmpty()
+                    if (current.contains("mod=logging") || current.contains("action=login")) {
+                        error("登录已过期，请在论坛重新登录，再从断点继续。")
+                    }
                     if (samePage(current, url)) {
                         val value = suspendCancellableCoroutine<String?> { cont ->
                             // Check the document URL too. WebView.url may already point to
@@ -33,7 +41,11 @@ internal class BrowserPages(private val view: WebView, private val client: Forum
                                 const list=document.querySelector('#postlist,.postlist,.viewthread') ||
                                     document.querySelector('[id^=postmessage_], [id^=pid] .message')?.closest('main, #ct, .wp');
                                 const heading=document.querySelector('#thread_subject,.thread_subject,.thread_tit,.threadtitle,h1.ts,.viewthread h1');
-                                if(!list)return msg?msg.outerHTML:'';
+                                if(!list){
+                                    if(msg)return msg.outerHTML;
+                                    if(document.querySelector('input[type=password],#loginform,#seccodeverify'))return '';
+                                    return location.protocol==='chrome-error:'||document.querySelector('#main-frame-error')?null:'';
+                                }
                                 const body=list.cloneNode(true);
                                 const candidates='.showhide,.showhide_hidden,.locked,[hidden],[aria-hidden=true]';
                                 const originals=list.querySelectorAll(candidates);
@@ -56,7 +68,10 @@ internal class BrowserPages(private val view: WebView, private val client: Forum
                 }
                 payload
             }
-        } ?: error("网页加载超时，请返回论坛确认可以阅读，再重新选帖。")
+        } ?: run {
+            reload = true
+            throw java.net.SocketTimeoutException("网页加载超时")
+        }
         val html = JSONTokener(result).nextValue() as? String ?: error("无法读取网页")
         require(html != "TOO_LARGE") { "单页内容超过 5 MB" }
         require(html.isNotEmpty()) { "未读到帖子，请返回论坛完成登录或验证，看到正文后再选帖。" }

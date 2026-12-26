@@ -52,6 +52,33 @@ internal fun forumRegression(context: Context) = runBlocking {
     check(runCatching { broken(ForumMode.COMIC, "") }.isFailure)
     check(runCatching { broken(ForumMode.MIXED, "") }.isFailure)
     check(runCatching { broken(ForumMode.MIXED, "正文", true) }.exceptionOrNull() is java.io.IOException)
+    val pauses = mutableListOf<Long>()
+    var attempts = 0
+    check(retryForumRead("模拟网络", {}, { pauses += it }) {
+        if (++attempts < 4) throw java.net.SocketTimeoutException()
+        "ok"
+    } == "ok" && pauses == listOf(2000L, 4000L, 8000L))
+    var deniedAttempts = 0
+    runCatching {
+        retryForumRead("拒绝访问", {}, { error("不应重试") }) {
+            deniedAttempts++
+            throw UnavailableImage("403")
+        }
+    }
+    check(deniedAttempts == 1)
+    var pageTries = 0
+    var imageTries = 0
+    val retryBook = File(dir, "retry.epub")
+    buildForumBook(retryBook, "42", ForumMode.MIXED, true, {}, browserPage = {
+        if (++pageTries == 1) throw java.net.SocketTimeoutException()
+        ("<span id=thread_subject>恢复</span>" + post(1, 9)).toByteArray()
+    }) { _, _, image ->
+        check(image)
+        if (++imageTries == 1) throw java.net.SocketException()
+        png
+    }
+    check(pageTries == 2 && imageTries == 2)
+    ZipFile(retryBook).use { check(it.getEntry("c1.xhtml") != null && it.getEntry("c2.xhtml") == null) }
     var pages = 0
     buildForumBook(File(dir, "browser.epub"), "561217", ForumMode.TEXT, true, {}, { url ->
         pages++

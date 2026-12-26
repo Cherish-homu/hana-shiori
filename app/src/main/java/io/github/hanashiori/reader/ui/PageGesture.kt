@@ -17,3 +17,11 @@ internal fun tapStep(x: Float): Int = when {
     x > RIGHT_EDGE -> 1
     else -> 0
 }
+
+/** Keep both immediate neighbours. Only spend spare memory on the next turn. */
+internal fun curlSnapshotPages(page: Int, count: Int, direction: Int, bytesPerPage: Long, heap: Long): List<Int> {
+    val budget = minOf(40L * 1024 * 1024, heap / 6)
+    val pages = mutableListOf(page, page + direction, page - direction)
+    if (bytesPerPage in 1..(budget / 4)) pages.add(page + 2 * direction)
+    return pages.filter { it in 0 until count }
+}
